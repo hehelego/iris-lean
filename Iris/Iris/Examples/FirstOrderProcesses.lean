@@ -25,25 +25,27 @@ namespace Iris.Examples.FirstOrderProcesses
 
 variable (Value Label : Type) [Inhabited Label] [COFE Value] [COFE Label]
 
-/-- The functor `X |-> Value + D(Label × Later X)`. -/
+/-- The functor `X |-> Value + Later X + D(Label × Later X)`. -/
 abbrev ProcF : OFunctorPre :=
-  SumOF (constOF Value)
+  SumOF (constOF Value) <|
+  SumOF (LaterOF IdOF)  <|
     (HyperspaceOF (ProdOF (constOF Label) (LaterOF IdOF)))
 abbrev ProcF' : OFunctorPre :=
-  SumOF (constOF Value)
+  SumOF (constOF Value) <|
+  SumOF (LaterOF IdOF)  <|
     (HyperspaceOF (ProdOF (constOF Label) IdOF))
 
 instance : Inhabited (ProcF Value Label (ULift Unit) (ULift Unit)) where
-  default := Sum.inr <| Hyperspace.singleton <| ⟨ Inhabited.default, Later.next (ULift.up ()) ⟩
+  default := Sum.inr <| Sum.inr <| Hyperspace.singleton <| ⟨ Inhabited.default, Later.next (ULift.up ()) ⟩
 
 instance : Inhabited (ProcF' Value Label (ULift Unit) (ULift Unit)) where
-  default := Sum.inr <| Hyperspace.singleton <| ⟨ Inhabited.default, ULift.up () ⟩
+  default := Sum.inr <| Sum.inr <| Hyperspace.singleton <| ⟨ Inhabited.default, ULift.up () ⟩
 
 noncomputable instance : OFunctorContractive (ProcF Value Label) := inferInstance
 
 abbrev Proc := OFunctor.Fix (ProcF Value Label)
 
-abbrev Proc1 := Value ⊕ Hyperspace (Label × Later (Proc Value Label))
+abbrev Proc1 (Value Label : Type) [Inhabited Label] [COFE Value] [COFE Label] : Type := Value ⊕ Later (Proc Value Label) ⊕ Hyperspace (Label × Later (Proc Value Label))
 
 variable {Value Label : Type} [Inhabited Label] [COFE Value] [COFE Label]
 
@@ -347,6 +349,12 @@ theorem dist_iff_mem2I [Sbi PROP] [OFE A] {s t : Hyperspace A} :
 
 end HyperspaceMembership
 
+/- 
+   An operational semantics of a F-coalgebra
+   ⬝ halt
+   ⬝ delay
+   · transition
+-/
 section InternalHaltTrans
 
 variable {X : Type} [COFE X]
@@ -354,19 +362,12 @@ variable (g : X -n> ProcF Value Label X X)
 variable (g' : X -n> ProcF' Value Label X X)
 variable [Sbi PROP] [BILaterContractive PROP]
 
-/-- Converting a ProcF-algebra into an ProcF-later-algebra -/
-noncomputable def proc_later_embed : X -n> ProcF Value Label X X where
-  f x := match g' x with
-          | .inl v => Sum.inl v
-          | .inr s => Sum.inr (Hyperspace.map (Prod.mapO Hom.id ⟨ Later.next, inferInstance ⟩) s)
-  ne.ne n x1 x2 h := by
-    have hg := g'.ne.ne h
-    cases h1 : g' x1 <;> cases h2 : g' x2 <;> simp [h1, h2] at hg
-    · exact dist_inl (dist_ext_left hg)
-    · exact hg.elim
-    · exact hg.elim
-    · exact dist_inr ((Hyperspace.map _).ne.ne (dist_ext_right hg))
-
+/-- NOTE: Injective and naturality is not proved.
+    Embedding a F-coalgebra into a (F ∘ ▸)-coalgebra.
+-/
+noncomputable def proc_later_embed : X -n> ProcF Value Label X X :=
+  (Sum.mapO Hom.id (Sum.mapO Hom.id
+    (Hyperspace.map (Prod.mapO Hom.id ⟨Later.next, inferInstance⟩)))).comp g'
 
 def halt (x : X) (v : Value) : PROP := iprop(g x ≡ Sum.inl v)
 def halt' (x : X) (v : Value) : PROP := iprop(g' x ≡ Sum.inl v)
@@ -374,7 +375,7 @@ def halt' (x : X) (v : Value) : PROP := iprop(g' x ≡ Sum.inl v)
 omit [Inhabited Label] [BILaterContractive PROP] in
 private theorem halt_later_embed (x : X) (v : Value) :
     halt (proc_later_embed g') x v ⊣⊢@{PROP} halt' g' x v := by
-  cases h : g' x <;> simp [proc_later_embed, halt, halt', h] <;> exact BIBase.BiEntails.rfl
+  cases h : g' x <;> simp [proc_later_embed, Sum.mapO, halt, halt', h] <;> exact BIBase.BiEntails.rfl
 
 
 instance halt_persistent x v :
@@ -415,27 +416,60 @@ instance halt'_ne2 : NonExpansive₂ (halt' g' : X → Value → PROP) where
     · exact g'.ne.ne hx
     · exact dist_inl hv
 
+def delay (x : X) (x' : Later X) : PROP := iprop(g x ≡ Sum.inr (Sum.inl x'))
+def delay' (x : X) (x' : Later X) : PROP := iprop(g' x ≡ Sum.inr (Sum.inl x'))
+
+instance delay_ne2 : NonExpansive₂ (delay g : X → Later X → PROP) where
+  ne _ _ _ hx _ _ hx' :=
+    NonExpansive₂.ne (f := internalEq) (g.ne.ne hx) (dist_inr (dist_inl hx'))
+
+instance : Plain (delay g x x' : PROP) := by unfold delay; infer_instance
+instance : Plain (delay' g' x x' : PROP) := by unfold delay'; infer_instance
+instance : Persistent (delay g x x' : PROP) := plain_persistent
+instance : Persistent (delay' g' x x' : PROP) := plain_persistent
+instance : Absorbing (delay g x x' : PROP) := by unfold delay; infer_instance
+instance : Absorbing (delay' g' x x' : PROP) := by unfold delay'; infer_instance
+
+omit [Inhabited Label] [BILaterContractive PROP] in
+private theorem delay_later_embed (x : X) (x' : Later X) :
+    delay (proc_later_embed g') x x' ⊣⊢@{PROP} delay' g' x x' := by
+  rcases h : g' x with v | d | s <;>
+    simp [delay, delay', proc_later_embed, Sum.mapO, h]
+  · exact BIBase.BiEntails.rfl
+  · exact BIBase.BiEntails.rfl
+  · isplit <;> iintro H
+    all_goals
+      ihave H := sum_equivI $$ H
+      iexfalso
+      iapply sum_equivI $$ H
+
 def trans (x : X) (a : Label) (x' : Later X) : PROP := iprop(
   match g x with
-  | Sum.inl _ => False
-  | Sum.inr s => (a, x') ∈ s)
+  | .inr (.inr s) => (a, x') ∈ s
+  | _ => False)
 def trans' (x : X) (a : Label) (x' : X) : PROP := iprop(
   match g' x with
-  | Sum.inl _ => False
-  | Sum.inr s => (a, x') ∈ s)
+  | .inr (.inr s) => (a, x') ∈ s
+  | _ => False)
 
 omit [Inhabited Label] [BILaterContractive PROP] in
 private theorem trans_later_embed (x : X) (a : Label) (x' : Later X) :
     trans (proc_later_embed g') x a x' ⊣⊢@{PROP}
       ∃ z, trans' g' x a z ∧ x' ≡ Later.next z := by
-  rcases h : g' x with v | s
-  · simp [proc_later_embed, trans, trans', h]
+  rcases h : g' x with v | d | s
+  · simp [proc_later_embed, Sum.mapO, trans, trans', h]
     isplit
     · iintro H
       iexfalso
       iexact H
     · iintro ⟨%-, $, -⟩
-  · simp [proc_later_embed, trans, trans', h]
+  · simp [proc_later_embed, Sum.mapO, trans, trans', h]
+    isplit
+    · iintro H
+      iexfalso
+      iexact H
+    · iintro ⟨%-, $, -⟩
+  · simp [proc_later_embed, Sum.mapO, trans, trans', h]
     isplit
     · iintro #H
       icases mem_mapI $$ H with ⟨ %⟨a', z⟩, #Hm, #Hax ⟩
@@ -457,59 +491,40 @@ private theorem trans_later_embed (x : X) (a : Label) (x' : Later X) :
       iapply map_memI $$ Hm
 
 
-instance trans_persistent x a x' :
-    Persistent (trans g x a x' : PROP) := by
-  unfold trans
-  split <;> infer_instance
-instance trans'_persistent x a x' :
-    Persistent (trans' g' x a x' : PROP) := by
-  unfold trans'
-  split <;> infer_instance
-
-instance trans_absorbing x a x' :
-    Absorbing (trans g x a x' : PROP) := by
-  unfold trans
-  split <;> infer_instance
-instance trans'_absorbing x a x' :
-    Absorbing (trans' g' x a x' : PROP) := by
-  unfold trans'
-  split <;> infer_instance
-
-instance trans_plain x a x' :
-    Plain (trans g x a x' : PROP) := by
+instance trans_plain : Plain (trans g x a x' : PROP) := by
   unfold trans
   unfold internalMem'
   split <;> infer_instance
-instance trans'_plain x a x' :
-    Plain (trans' g' x a x' : PROP) := by
+instance trans'_plain : Plain (trans' g' x a x' : PROP) := by
   unfold trans'
   unfold internalMem'
   split <;> infer_instance
+
+instance trans_persistent : Persistent (trans g x a x' : PROP) := plain_persistent
+instance trans'_persistent : Persistent (trans' g' x a x' : PROP) := plain_persistent
+
+instance trans_absorbing : Absorbing (trans g x a x' : PROP) := by
+  unfold trans
+  split <;> infer_instance
+instance trans'_absorbing : Absorbing (trans' g' x a x' : PROP) := by
+  unfold trans'
+  split <;> infer_instance
+
 
 instance trans_ne3 : NonExpansive₃ (trans g : X → Label → Later X → PROP) where
   ne n x1 x2 hx a1 a2 ha x'1 x'2 hx' := by
     unfold trans
     have hgx : g x1 ≡{n}≡ g x2 := g.ne.ne hx
-    rcases H1 : g x1 with v1 | s1
-      <;> rcases H2 : g x2 with v2 | s2
-      <;> simp
-      <;> rw [H1, H2] at hgx
-    · simp [Dist] at hgx
-    · simp [Dist] at hgx
-    · have Hs : s1 ≡{n}≡ s2 := dist_ext_right hgx
-      apply internalMem'_ne2.ne <;> trivial
+    rcases H1 : g x1 with v1 | d1 | s1 <;> rcases H2 : g x2 with v2 | d2 | s2
+      <;> rw [H1, H2] at hgx <;> first | exact .rfl | exact hgx.elim | skip
+    exact internalMem'_ne2.ne (Prod.mk_ne.ne ha hx') (dist_ext_right (dist_ext_right hgx))
 instance trans'_ne3 : NonExpansive₃ (trans' g' : X → Label → X → PROP) where
   ne n x1 x2 hx a1 a2 ha x'1 x'2 hx' := by
     unfold trans'
     have hgx : g' x1 ≡{n}≡ g' x2 := g'.ne.ne hx
-    rcases H1 : g' x1 with v1 | s1
-      <;> rcases H2 : g' x2 with v2 | s2
-      <;> simp
-      <;> rw [H1, H2] at hgx
-    · simp [Dist] at hgx
-    · simp [Dist] at hgx
-    · have Hs : s1 ≡{n}≡ s2 := dist_ext_right hgx
-      apply internalMem'_ne2.ne <;> trivial
+    rcases H1 : g' x1 with v1 | d1 | s1 <;> rcases H2 : g' x2 with v2 | d2 | s2
+      <;> rw [H1, H2] at hgx <;> first | exact .rfl | exact hgx.elim | skip
+    exact internalMem'_ne2.ne (Prod.mk_ne.ne ha hx') (dist_ext_right (dist_ext_right hgx))
 
 omit [Inhabited Label] [BILaterContractive PROP] in
 theorem halt_trans_contradict (x : X) (v : Value) (a : Label) (x' : Later X) :
@@ -562,21 +577,23 @@ def IsBisimulation (R : X -n> Y -n> PROP) : PROP := iprop(
       (∀ a x', trans g1 x a x' → ∃ y', trans g2 y a y' ∧ ▷ R x'.car y'.car)
     ∧ (∀ a y', trans g2 y a y' → ∃ x', trans g1 x a x' ∧ ▷ R x'.car y'.car)
     ∧ (∀ v, halt g1 x v → halt g2 y v)
-    ∧ (∀ v, halt g2 y v → halt g1 x v))
+    ∧ (∀ v, halt g2 y v → halt g1 x v)
+    ∧ (∀ x', delay g1 x x' → ∃ y', delay g2 y y' ∧ ▷ R x'.car y'.car)
+    ∧ (∀ y', delay g2 y y' → ∃ x', delay g1 x x' ∧ ▷ R x'.car y'.car))
 def IsBisimulation' (R : X -n> Y -n> PROP) : PROP := iprop(
   ∀ x y, R x y -∗
       (∀ a x', trans' g1' x a x' → ∃ y', trans' g2' y a y' ∧ R x' y')
     ∧ (∀ a y', trans' g2' y a y' → ∃ x', trans' g1' x a x' ∧ R x' y')
     ∧ (∀ v, halt' g1' x v → halt' g2' y v)
-    ∧ (∀ v, halt' g2' y v → halt' g1' x v))
+    ∧ (∀ v, halt' g2' y v → halt' g1' x v)
+    ∧ (∀ x', delay' g1' x x' → ∃ y', delay' g2' y y' ∧ ▷ R x'.car y'.car)
+    ∧ (∀ y', delay' g2' y y' → ∃ x', delay' g1' x x' ∧ ▷ R x'.car y'.car))
 
 omit [Inhabited Label] [BILaterContractive PROP] in
 /-- NOTE: The converse may fail in at step index zero.
-  consider X = {s,t}, {s,t} -a> t and R = {(s,s), ()}
-    Let `s` and `t` each have one
-transition to `t` with the same label, and let `R x y` hold exactly when `x = s`.
-The guarded clauses hold at index zero because `▷ R t t` holds there. The unguarded
-clause at `(s, s)` requires `R t t`, which is false.
+  Consider X = {s,t} with s -a> {t}, t -a> {t} and R x y ≡ (x = s).
+  We have `R s s` so we should have `R t t`.
+  However, we only have `▷ R t t` but not.
 -/
 theorem bisimulation_later_embed (R : X -n> Y -n> PROP) :
   IsBisimulation' g1' g2' R ⊢@{PROP}
@@ -627,18 +644,36 @@ theorem bisimulation_later_embed (R : X -n> Y -n> PROP) :
     iapply (halt_later_embed g2' y v).mpr
     iapply Hhalt
     iapply (halt_later_embed g1' x v).mp $$ Hv
-  · icases Hclauses with ⟨-, -, -, Hhalt⟩
+  · icases Hclauses with ⟨-, -, -, Hhalt, -⟩
     iintro %v #Hv
     iapply (halt_later_embed g1' x v).mpr
     iapply Hhalt
     iapply (halt_later_embed g2' y v).mp $$ Hv
+  · icases Hclauses with ⟨-, -, -, -, Hdelay, -⟩
+    iintro %x' #Hx
+    ihave #Hx := (delay_later_embed g1' x x').mp $$ Hx
+    icases Hdelay $$ %x' Hx with ⟨%y', Hy⟩
+    iexists y'
+    isplit
+    · icases Hy with ⟨Hy, -⟩
+      iapply (delay_later_embed g2' y y').mpr $$ Hy
+    · icases Hy with ⟨-, $⟩
+  · icases Hclauses with ⟨-, -, -, -, -, Hdelay⟩
+    iintro %y' #Hy
+    ihave #Hy := (delay_later_embed g2' y y').mp $$ Hy
+    icases Hdelay $$ %y' Hy with ⟨%x', Hx⟩
+    iexists x'
+    isplit
+    · icases Hx with ⟨Hx, -⟩
+      iapply (delay_later_embed g1' x x').mpr $$ Hx
+    · icases Hx with ⟨-, $⟩
 
 instance IsBisimulation_ne : NonExpansive (IsBisimulation (PROP := PROP) g1 g2) where
   ne n r1 r2 hr := by
     simp [IsBisimulation]
     refine forall_ne (fun x => forall_ne (fun y => ?_))
     refine wand_ne.ne (hr x y) ?_
-    refine and_ne.ne ?_ (and_ne.ne ?_ (and_ne.ne ?_ ?_))
+    refine and_ne.ne ?_ (and_ne.ne ?_ (and_ne.ne ?_ (and_ne.ne ?_ (and_ne.ne ?_ ?_))))
     · refine forall_ne (fun a => forall_ne (fun x' => ?_))
       refine imp_ne.ne ((trans_ne3 g1).ne .rfl .rfl .rfl) ?_
       refine exists_ne (fun y' => ?_)
@@ -655,12 +690,19 @@ instance IsBisimulation_ne : NonExpansive (IsBisimulation (PROP := PROP) g1 g2) 
     · refine forall_ne (fun v => imp_ne.ne ?_ ?_)
       exact (halt_ne2 g2).ne .rfl .rfl
       exact (halt_ne2 g1).ne .rfl .rfl
+    · refine forall_ne (fun _ => imp_ne.ne ((delay_ne2 g1).ne .rfl .rfl) ?_)
+      refine exists_ne (fun _ => and_ne.ne ((delay_ne2 g2).ne .rfl .rfl) ?_)
+      apply later_ne.ne; apply hr
+    · refine forall_ne (fun _ => imp_ne.ne ((delay_ne2 g2).ne .rfl .rfl) ?_)
+      refine exists_ne (fun _ => and_ne.ne ((delay_ne2 g1).ne .rfl .rfl) ?_)
+      apply later_ne.ne; apply hr
+
 instance IsBisimulation'_ne : NonExpansive (IsBisimulation' (PROP := PROP) g1' g2') where
   ne n r1 r2 hr := by
     simp [IsBisimulation']
     refine forall_ne (fun x => forall_ne (fun y => ?_))
     refine wand_ne.ne (hr x y) ?_
-    refine and_ne.ne ?_ (and_ne.ne ?_ (and_ne.ne ?_ ?_))
+    refine and_ne.ne ?_ (and_ne.ne ?_ (and_ne.ne ?_ (and_ne.ne ?_ (and_ne.ne ?_ ?_))))
     · refine forall_ne (fun a => forall_ne (fun x' => ?_))
       refine imp_ne.ne ((trans'_ne3 g1').ne .rfl .rfl .rfl) ?_
       refine exists_ne (fun y' => ?_)
@@ -677,12 +719,20 @@ instance IsBisimulation'_ne : NonExpansive (IsBisimulation' (PROP := PROP) g1' g
     · refine forall_ne (fun v => imp_ne.ne ?_ ?_)
       exact (halt'_ne2 g2').ne .rfl .rfl
       exact (halt'_ne2 g1').ne .rfl .rfl
+    · refine forall_ne (fun _ => imp_ne.ne (Dist.rfl) ?_)
+      refine exists_ne (fun _ => and_ne.ne (Dist.rfl) ?_)
+      apply later_ne.ne; apply hr
+    · refine forall_ne (fun _ => imp_ne.ne (Dist.rfl) ?_)
+      refine exists_ne (fun _ => and_ne.ne (Dist.rfl) ?_)
+      apply later_ne.ne; apply hr
 
+set_option synthInstance.maxSize 256 in
 instance IsBisimulation_plain {R : X -n> Y -n> PROP}
   [∀ x y, Plain (R x y)] [∀ x y, Absorbing (R x y)]
   : Plain (IsBisimulation g1 g2 R) := by
     unfold IsBisimulation
     infer_instance
+set_option synthInstance.maxSize 256 in
 instance IsBisimulation'_plain {R : X -n> Y -n> PROP}
   [∀ x y, Plain (R x y)] [∀ x y, Absorbing (R x y)]
   : Plain (IsBisimulation' g1' g2' R) := by
@@ -714,10 +764,12 @@ def bisimilar.pre
     exact iprop((∀ a x', trans g1 x a x' → ∃ y', trans g2 y a y' ∧ ▷ R x'.car y'.car)
               ∧ (∀ a y', trans g2 y a y' → ∃ x', trans g1 x a x' ∧ ▷ R x'.car y'.car)
               ∧ (∀ v, halt g1 x v → halt g2 y v)
-              ∧ (∀ v, halt g2 y v → halt g1 x v))
+              ∧ (∀ v, halt g2 y v → halt g1 x v)
+              ∧ (∀ x', delay g1 x x' → ∃ y', delay g2 y y' ∧ ▷ R x'.car y'.car)
+              ∧ (∀ y', delay g2 y y' → ∃ x', delay g1 x x' ∧ ▷ R x'.car y'.car))
     case ne1 =>
       intro n y1 y2 Hy
-      refine and_ne.ne ?_ (and_ne.ne ?_ (and_ne.ne ?_ ?_))
+      refine and_ne.ne ?_ (and_ne.ne ?_ (and_ne.ne ?_ (and_ne.ne ?_ (and_ne.ne ?_ ?_))))
       · refine forall_ne (fun a => forall_ne (fun x' => ?_))
         refine imp_ne.ne ((trans_ne3 g1).ne .rfl .rfl .rfl) ?_
         refine exists_ne (fun y' => ?_)
@@ -734,10 +786,16 @@ def bisimilar.pre
       · refine forall_ne (fun v => imp_ne.ne ?_ ?_)
         exact (halt_ne2 g2).ne Hy .rfl
         exact (halt_ne2 g1).ne .rfl .rfl
+      · refine forall_ne (fun _ => imp_ne.ne ((delay_ne2 g1).ne .rfl .rfl) ?_)
+        refine exists_ne (fun _ => and_ne.ne ((delay_ne2 g2).ne Hy .rfl) ?_)
+        exact .rfl
+      · refine forall_ne (fun _ => imp_ne.ne ((delay_ne2 g2).ne Hy .rfl) ?_)
+        refine exists_ne (fun _ => and_ne.ne ((delay_ne2 g1).ne .rfl .rfl) ?_)
+        exact .rfl
     case ne2 =>
       intro n x1 x2 Hx y
       simp
-      refine and_ne.ne ?_ (and_ne.ne ?_ (and_ne.ne ?_ ?_))
+      refine and_ne.ne ?_ (and_ne.ne ?_ (and_ne.ne ?_ (and_ne.ne ?_ (and_ne.ne ?_ ?_))))
       · refine forall_ne (fun a => forall_ne (fun x' => ?_))
         refine imp_ne.ne ((trans_ne3 g1).ne Hx .rfl .rfl) ?_
         refine exists_ne (fun y' => ?_)
@@ -754,12 +812,18 @@ def bisimilar.pre
       · refine forall_ne (fun v => imp_ne.ne ?_ ?_)
         exact (halt_ne2 g2).ne .rfl .rfl
         exact (halt_ne2 g1).ne Hx .rfl
+      · refine forall_ne (fun _ => imp_ne.ne ((delay_ne2 g1).ne Hx .rfl) ?_)
+        refine exists_ne (fun _ => and_ne.ne ((delay_ne2 g2).ne .rfl .rfl) ?_)
+        exact .rfl
+      · refine forall_ne (fun _ => imp_ne.ne ((delay_ne2 g2).ne .rfl .rfl) ?_)
+        refine exists_ne (fun _ => and_ne.ne ((delay_ne2 g1).ne Hx .rfl) ?_)
+        exact .rfl
 
 instance bisimilar.pre.contractive : Contractive (bisimilar.pre g1 g2 (PROP := PROP)) where
   distLater_dist {n r1 r2} hr := by
     intro x y
     simp [pre]
-    refine and_ne.ne ?_ (and_ne.ne ?_ (and_ne.ne ?_ ?_))
+    refine and_ne.ne ?_ (and_ne.ne ?_ (and_ne.ne ?_ (and_ne.ne ?_ (and_ne.ne ?_ ?_))))
     · refine forall_ne (fun a => forall_ne (fun x' => ?_))
       refine imp_ne.ne ((trans_ne3 g1).ne .rfl .rfl .rfl) ?_
       refine exists_ne (fun y' => ?_)
@@ -778,6 +842,12 @@ instance bisimilar.pre.contractive : Contractive (bisimilar.pre g1 g2 (PROP := P
     · refine forall_ne (fun v => imp_ne.ne ?_ ?_)
       exact (halt_ne2 g2).ne .rfl .rfl
       exact (halt_ne2 g1).ne .rfl .rfl
+    · refine forall_ne (fun _ => imp_ne.ne ((delay_ne2 g1).ne .rfl .rfl) ?_)
+      refine exists_ne (fun _ => and_ne.ne ((delay_ne2 g2).ne .rfl .rfl) ?_)
+      exact Contractive.distLater_dist (f := later) (fun m hm => hr m hm _ _)
+    · refine forall_ne (fun _ => imp_ne.ne ((delay_ne2 g2).ne .rfl .rfl) ?_)
+      refine exists_ne (fun _ => and_ne.ne ((delay_ne2 g1).ne .rfl .rfl) ?_)
+      exact Contractive.distLater_dist (f := later) (fun m hm => hr m hm _ _)
 
 def bisimilar : X -n> Y -n> PROP := fixpoint (bisimilar.pre g1 g2)
 
@@ -797,11 +867,11 @@ theorem bisimulation_entails_bisimilar (R : X -n> Y -n> PROP)
     iintro #Hbi %x %y Hxy
     ihave #Hbi' := Hbi
     isimp [IsBisimulation] at Hbi'
-    ihave Hand4 := Hbi' $$ %x %y Hxy
+    ihave Hclauses := Hbi' $$ %x %y Hxy
     iapply bisimilar_unfold g1 g2 x y
     isimp [bisimilar.pre]
     repeat' isplit
-    · icases Hand4 with ⟨Htrans1, -⟩
+    · icases Hclauses with ⟨Htrans1, -⟩
       iintro %a %x' #H1
       icases Htrans1 $$ H1 with ⟨%y', Hstep⟩
       iexists y'
@@ -810,7 +880,7 @@ theorem bisimulation_entails_bisimilar (R : X -n> Y -n> PROP)
       · icases Hstep with ⟨-, Hr⟩
         inext
         iapply IH $$ Hbi Hr
-    · icases Hand4 with ⟨-, Htrans2, -⟩
+    · icases Hclauses with ⟨-, Htrans2, -⟩
       iintro %a %y' #H2
       icases Htrans2 $$ H2 with ⟨%x', Hstep⟩
       iexists x'
@@ -819,8 +889,26 @@ theorem bisimulation_entails_bisimilar (R : X -n> Y -n> PROP)
       · icases Hstep with ⟨-, Hr⟩
         inext
         iapply IH $$ Hbi Hr
-    · icases Hand4 with ⟨-, -, $, -⟩
-    · icases Hand4 with ⟨-, -, -, $⟩
+    · icases Hclauses with ⟨-, -, $, -⟩
+    · icases Hclauses with ⟨-, -, -, $, -⟩
+    · icases Hclauses with ⟨-, -, -, -, Hdelay, -⟩
+      iintro %x' #Hx
+      icases Hdelay $$ %x' Hx with ⟨%y', Hstep⟩
+      iexists y'
+      isplit
+      · icases Hstep with ⟨$, -⟩
+      · icases Hstep with ⟨-, Hr⟩
+        inext
+        iapply IH $$ Hbi Hr
+    · icases Hclauses with ⟨-, -, -, -, -, Hdelay⟩
+      iintro %y' #Hy
+      icases Hdelay $$ %y' Hy with ⟨%x', Hstep⟩
+      iexists x'
+      isplit
+      · icases Hstep with ⟨$, -⟩
+      · icases Hstep with ⟨-, Hr⟩
+        inext
+        iapply IH $$ Hbi Hr
 
 omit [Inhabited Label] in
 theorem bisimilar_is_bisimulation
@@ -840,15 +928,13 @@ instance final_equal_ne : NonExpansive₂ (final_equal g1 g2 : X -> Y -> PROP) w
     · exact (final_homo g1).ne.ne hx
     · exact (final_homo g2).ne.ne hy
 
-instance final_equal_persistent x y : Persistent (final_equal g1 g2 x y : PROP) := by
+instance final_equal_plain : Plain (final_equal g1 g2 x y : PROP) := by
   unfold final_equal
   infer_instance
 
-instance final_equal_absorbing x y : Absorbing (final_equal g1 g2 x y : PROP) := by
-  unfold final_equal
-  infer_instance
+instance final_equal_persistent : Persistent (final_equal g1 g2 x y : PROP) := plain_persistent
 
-instance final_equal_plain x y : Plain (final_equal g1 g2 x y : PROP) := by
+instance final_equal_absorbing : Absorbing (final_equal g1 g2 x y : PROP) := by
   unfold final_equal
   infer_instance
 
@@ -864,7 +950,7 @@ theorem bisimilar_final_equal :
   isimp [bisimilar.pre] at Hr
   ieval (rewrite [H1, H2])
   simp [mix_coalg]
-  rcases Hg1 : g1 x with v1 | s
+  rcases Hg1 : g1 x with v1 | d | s
   · icases Hr with ⟨-, -, H, -⟩
     ihave #Hh1 : halt g1 x v1 $$ []
     { exact internalEq.of_equiv Hg1 }
@@ -873,15 +959,51 @@ theorem bisimilar_final_equal :
     irewrite [Hh2]
     { exact (internalEq.ne_r _).comp (fold.comp _).ne }
     exact internalEq.refl
-  · rcases Hg2 : g2 y with v2 | t
+  · icases Hr with ⟨-, -, -, -, Hdelay, -⟩
+    ihave #Hd : delay g1 x d $$ []
+    { exact internalEq.of_equiv Hg1 }
+    icases Hdelay $$ %d Hd with ⟨%e, Hstep⟩
+    iapply internalEq.trans
+      (b := fold (Sum.inr (Sum.inl (laterMap (final_homo g2) e))))
+    isplit
+    · iapply internalEq.of_internalEquiv_ne
+      ieval (change _ ⊢@{PROP}
+        (Sum.inr (Sum.inl (laterMap (final_homo g1) d)) : Proc1 Value Label) ≡
+          Sum.inr (Sum.inl (laterMap (final_homo g2) e)))
+      iapply (sum_equivI _ _).mpr
+      iapply (sum_equivI _ _).mpr
+      iapply later_equivI_mpr
+      icases Hstep with ⟨-, Hrec⟩
+      inext
+      ihave H := IH $$ Hrec
+      isimp [final_equal] at H
+      isimp [laterMap]
+      iexact H
+    · icases Hstep with ⟨#He, -⟩
+      isimp [delay] at He
+      irewrite [He]
+      { exact (internalEq.ne_r _).comp (fold.comp _).ne }
+      exact internalEq.refl
+  · rcases Hg2 : g2 y with v2 | e | t
     {
-      icases Hr with ⟨-, -, -, H⟩
+      icases Hr with ⟨-, -, -, H, -⟩
       ihave #Hh2 : halt g2 y v2 $$ []
       { exact internalEq.of_equiv Hg2 }
       ihave Hh1 := H $$ %v2 Hh2
       isimp [halt, Hg1] at Hh1
       iexfalso
       iapply sum_equivI $$ Hh1
+    }
+    {
+      icases Hr with ⟨-, -, -, -, -, Hdelay⟩
+      ihave #He : delay g2 y e $$ []
+      { exact internalEq.of_equiv Hg2 }
+      icases Hdelay $$ %e He with ⟨%d, Hstep⟩
+      icases Hstep with ⟨Hd, -⟩
+      isimp [delay, Hg1] at Hd
+      ihave Hd := sum_equivI $$ Hd
+      iexfalso
+      iapply sum_equivI $$ Hd
     }
     iapply internalEq.of_internalEquiv_ne
     let f := Prod.mapO (Hom.id (α := Label)) (laterMap (final_homo g1))
@@ -897,7 +1019,8 @@ theorem bisimilar_final_equal :
         isimp [final_equal] at H
         iexact H
     isimp [trans, Hg1, Hg2] at Hr
-    ieval (change _ ⊢@{PROP} (Sum.inr (Hyperspace.map f s)) ≡ Sum.inr (Hyperspace.map g t))
+    ieval (change _ ⊢@{PROP} (Sum.inr (Sum.inr (Hyperspace.map f s))) ≡ Sum.inr (Sum.inr (Hyperspace.map g t)))
+    iapply internalEq.of_internalEquiv_ne
     iapply internalEq.of_internalEquiv_ne
     iapply dist_iff_mem2I.mpr
     isplit
@@ -947,9 +1070,13 @@ theorem final_equal_bisimilar :
   ieval (rewrite [square1, square2]) at Hr
   let f := Prod.mapO (Hom.id (α := Label)) (laterMap (final_homo g1))
   let g := Prod.mapO (Hom.id (α := Label)) (laterMap (final_homo g2))
-  rcases Hg1 : g1 x with v | s <;> rcases Hg2 : g2 y with w | t
-  · isimp [OFunctor.map, Sum.mapO, Prod.mapO] at Hr
-    ihave #Hvalues := sum_equivI $$ Hr
+  rcases Hg1 : g1 x with v | d | s <;> rcases Hg2 : g2 y with w | e | t
+  all_goals isimp [OFunctor.map, Sum.mapO, Prod.mapO] at Hr
+  all_goals first
+    | solve | iexfalso; iapply sum_equivI $$ Hr
+    | solve | ihave #Hinner := sum_equivI $$ Hr; iexfalso; iapply sum_equivI $$ Hinner
+    | skip
+  · ihave #Hvalues := sum_equivI $$ Hr
     isimp [trans, halt, Hg1, Hg2]
     repeat' isplit
     · iintro %a %x' H
@@ -970,16 +1097,59 @@ theorem final_equal_bisimilar :
       isplit
       · iexact Hvalues
       · iapply sum_equivI $$ H
-  · isimp [OFunctor.map, Sum.mapO, Prod.mapO] at Hr
-    iexfalso
-    iapply sum_equivI $$ Hr
-  · isimp [OFunctor.map, Sum.mapO, Prod.mapO] at Hr
-    iexfalso
-    iapply sum_equivI $$ Hr
-  · isimp [OFunctor.map, Sum.mapO, Prod.mapO] at Hr
-    ieval (change (Sum.inr (Hyperspace.map f s) : Proc1 Value Label) ≡
-      Sum.inr (Hyperspace.map g t) ⊢@{PROP} _) at Hr
-    ihave #Hmaps := sum_equivI $$ Hr
+    all_goals
+      iintro %u H
+      isimp [delay, Hg1, Hg2] at H
+      iexfalso
+      iapply sum_equivI $$ H
+  · ihave #Hinner := sum_equivI $$ Hr
+    ihave #Hdelay := sum_equivI $$ Hinner
+    isimp [trans, halt, delay, Hg1, Hg2]
+    repeat' isplit
+    · iintro %a %x' H
+      iexfalso
+      iexact H
+    · iintro %a %y' H
+      iexfalso
+      iexact H
+    · iintro %v H
+      iexfalso
+      iapply sum_equivI $$ H
+    · iintro %v H
+      iexfalso
+      iapply sum_equivI $$ H
+    · iintro %x' #Hx
+      ihave #Hdx := sum_equivI $$ Hx
+      ihave #Hdx := sum_equivI $$ Hdx
+      iexists e
+      isplit
+      · exact internalEq.refl
+      · iapply later_equivI_mp
+          ((final_homo g1) x'.car) ((final_homo g2) e.car)
+        ieval (change _ ⊢@{PROP} laterMap (final_homo g1) x' ≡ laterMap (final_homo g2) e)
+        iapply internalEq.trans (b := laterMap (final_homo g1) d)
+        isplit
+        · iapply internalEq.of_internalEquiv_ne (laterMap (final_homo g1))
+          iapply internalEq.symm $$ Hdx
+        · iexact Hdelay
+    · iintro %y' #Hy
+      ihave #Hey := sum_equivI $$ Hy
+      ihave #Hey := sum_equivI $$ Hey
+      iexists d
+      isplit
+      · exact internalEq.refl
+      · iapply later_equivI_mp
+          ((final_homo g1) d.car) ((final_homo g2) y'.car)
+        ieval (change _ ⊢@{PROP} laterMap (final_homo g1) d ≡ laterMap (final_homo g2) y')
+        iapply internalEq.trans (b := laterMap (final_homo g2) e)
+        isplit
+        · iexact Hdelay
+        · iapply internalEq.of_internalEquiv_ne (laterMap (final_homo g2))
+          iexact Hey
+  · ieval (change (Sum.inr (Sum.inr (Hyperspace.map f s)) : Proc1 Value Label) ≡
+      Sum.inr (Sum.inr (Hyperspace.map g t)) ⊢@{PROP} _) at Hr
+    ihave #Hinner := sum_equivI $$ Hr
+    ihave #Hmaps := sum_equivI $$ Hinner
     ihave #⟨H1, H2⟩ := dist_iff_mem2I.mp $$ Hmaps
     isimp [trans, halt, Hg1, Hg2]
     repeat' isplit
@@ -1022,6 +1192,12 @@ theorem final_equal_bisimilar :
       iexfalso
       iapply sum_equivI $$ H
     · iintro %u #H
+      iexfalso
+      iapply sum_equivI $$ H
+    all_goals
+      iintro %u H
+      isimp [delay, Hg1, Hg2] at H
+      ihave H := sum_equivI $$ H
       iexfalso
       iapply sum_equivI $$ H
 
@@ -1136,13 +1312,17 @@ section TraceSemantics
 
 /-- `Step p a q`: the process `p` may take a step labelled `a` to the process `q`. -/
 def Step (p : Proc Value Label) (a : Label) (q : Proc Value Label) : Prop :=
-  ∃ s , unfold p = Sum.inr s ∧ (a, Later.next q) ∈ s
+  ∃ s , unfold p = Sum.inr (Sum.inr s) ∧ (a, Later.next q) ∈ s
 
-/-- Nondeterministic trace semantics: `Runs p labs q` means that `q` is a possible
-endpoint of a run of `p` with labels `labs`. -/
-def Runs : Proc Value Label → List Label → Proc Value Label → Prop
-  | p, [], q => q = p
-  | p, a :: rest, q => ∃ r, Step p a r ∧ Runs r rest q
+/-- A silent step consumes one delay constructor. -/
+def DelayStep (p q : Proc Value Label) : Prop :=
+  unfold p = Sum.inr (Sum.inl (Later.next q))
+
+/-- Finite runs record visible labels and can take silent steps anywhere. -/
+inductive Runs : Proc Value Label → List Label → Proc Value Label → Prop
+  | nil : Runs p [] p
+  | step : Step p a r → Runs r labs q → Runs p (a :: labs) q
+  | delay : DelayStep p r → Runs r labs q → Runs p labs q
 
 /-- The set of all endpoints of runs of `p` with labels `labs`. -/
 def traces (p : Proc Value Label) (labs : List Label) : Proc Value Label → Prop :=
@@ -1155,17 +1335,20 @@ section WeakestPre
 noncomputable def stop (v : Value) : Proc Value Label :=
   fold (Sum.inl v)
 
+noncomputable def tau (p : Proc Value Label) : Proc Value Label :=
+  fold (Sum.inr (Sum.inl (Later.next p)))
+
 noncomputable abbrev one_succ (a : Label) (p : Proc Value Label) :=
   Hyperspace.singleton (a, Later.next p)
 
 noncomputable def act (a : Label) (p : Proc Value Label) : Proc Value Label :=
-  fold (Sum.inr (one_succ a p))
+  fold (Sum.inr (Sum.inr (one_succ a p)))
 
 noncomputable def choose (a : Label) (p q : Proc Value Label) : Proc Value Label :=
-  fold (Sum.inr (one_succ a p ∪ one_succ a q))
+  fold (Sum.inr (Sum.inr (one_succ a p ∪ one_succ a q)))
 
 noncomputable def branch (a b : Label) (p q : Proc Value Label) : Proc Value Label :=
-  fold (Sum.inr (one_succ a p ∪ one_succ b q))
+  fold (Sum.inr (Sum.inr (one_succ a p ∪ one_succ b q)))
 
 /-- `act` is contractive: the recursive occurrence is guarded by `Later`. -/
 instance act_contractive (a : Label) :
@@ -1173,6 +1356,7 @@ instance act_contractive (a : Label) :
   distLater_dist := by
     intro n p q H
     apply fold.ne.ne
+    apply dist_inr
     apply dist_inr
     apply Hyperspace.singleton_ne.ne
     constructor
@@ -1206,7 +1390,8 @@ noncomputable def wpa_pre (P : Value → IProp GF) (wp : Proc Value Label → IP
     (p : Proc Value Label) : IProp GF :=
   match unfold p with
   | .inl v => P v
-  | .inr s => iprop(∀ (a : Label) (q : Later (Proc Value Label)),
+  | .inr (.inl q) => iprop(▷ wp q.car)
+  | .inr (.inr s) => iprop(∀ (a : Label) (q : Later (Proc Value Label)),
       ⌜(a, q) ∈ s⌝ -∗ ▷ wp q.car)
 
 /-- `wp_F P` is contractive because the recursive call is under `▷`. -/
@@ -1217,6 +1402,7 @@ instance wpa_pre_contractive (P : Value → IProp GF) :
     unfold wpa_pre
     split
     · exact .rfl
+    · exact Contractive.distLater_dist (f := BI.later) (fun m hm => H m hm _)
     · refine forall_ne fun a => ?_
       refine forall_ne fun q => ?_
       refine wand_ne.ne .rfl ?_
@@ -1237,6 +1423,11 @@ theorem wpa_unfold (p : Proc Value Label) (P : Value → IProp GF) :
   exact congrArg (fun f => f p) (fixpoint_unfold (f := (wpa_pre P).toContractiveHom))
 
 /-- A value satisfies its postcondition immediately. -/
+theorem wpa_tau (p : Proc Value Label) (P : Value → IProp GF) :
+    wpa (tau p) P = iprop(▷ wpa p P) := by
+  conv => lhs; rw [wpa_unfold]
+  simp [wpa_pre, tau, unfold_fold]
+
 theorem wpa_stop (v : Value) (P : Value → IProp GF) :
     wpa (stop (Label := Label) v) P = P v := by
   rw [wpa_unfold]
@@ -1250,17 +1441,17 @@ theorem wpa_act (a : Label) (p : Proc Value Label) (P : Value → IProp GF) :
         ⌜(b, q) ∈ Hyperspace.singleton (a, Later.next p)⌝ -∗ ▷ wpa q.car P) := by
   rw [wpa_unfold]
   unfold wpa_pre
-  rw [show unfold (act a p) = Sum.inr (Hyperspace.singleton (a, Later.next p)) from unfold_fold (Sum.inr _)]
+  rw [show unfold (act a p) = Sum.inr (Sum.inr (Hyperspace.singleton (a, Later.next p))) from unfold_fold (Sum.inr _)]
 
-/-- The universal precondition of a process whose unfolding is `Sum.inr s`. -/
+/-- The universal precondition of a process with visible successors `s`. -/
 theorem wpa_fold_inr (s : Hyperspace (Label × Later (Proc Value Label)))
     (P : Value → IProp GF) :
-    wpa (fold (Sum.inr s)) P =
+    wpa (fold (Sum.inr (Sum.inr s))) P =
       iprop(∀ (a : Label) (q : Later (Proc Value Label)),
         ⌜(a, q) ∈ s⌝ -∗ ▷ wpa q.car P) := by
   rw [wpa_unfold]
   unfold wpa_pre
-  rw [unfold_fold (Sum.inr s)]
+  rw [unfold_fold (Sum.inr (Sum.inr s))]
 
 /-- Eliminating the weakest precondition of `act a p`. -/
 theorem wpa_act_elim (a : Label) (p : Proc Value Label) (P : Value → IProp GF) :
@@ -1334,7 +1525,8 @@ noncomputable def wpe_pre (P : Value → IProp GF) (wpe : Proc Value Label → I
     (p : Proc Value Label) : IProp GF :=
   match unfold p with
   | .inl v => P v
-  | .inr s => iprop(∃ (a : Label) (q : Later (Proc Value Label)),
+  | .inr (.inl q) => iprop(▷ wpe q.car)
+  | .inr (.inr s) => iprop(∃ (a : Label) (q : Later (Proc Value Label)),
       ⌜(a, q) ∈ s⌝ ∗ ▷ wpe q.car)
 
 /-- `wpe_pre P` is contractive because the recursive call is under `▷`. -/
@@ -1345,6 +1537,7 @@ instance wpe_pre_contractive (P : Value → IProp GF) :
     unfold wpe_pre
     split
     · exact .rfl
+    · exact Contractive.distLater_dist (f := BI.later) (fun m hm => H m hm _)
     · refine exists_ne fun a => ?_
       refine exists_ne fun q => ?_
       refine sep_ne.ne .rfl ?_
@@ -1365,6 +1558,11 @@ theorem wpe_unfold (p : Proc Value Label) (P : Value → IProp GF) :
   exact congrArg (fun f => f p) (fixpoint_unfold (f := (wpe_pre P).toContractiveHom))
 
 /-- A value satisfies its existential postcondition immediately. -/
+theorem wpe_tau (p : Proc Value Label) (P : Value → IProp GF) :
+    wpe (tau p) P = iprop(▷ wpe p P) := by
+  conv => lhs; rw [wpe_unfold]
+  simp [wpe_pre, tau, unfold_fold]
+
 theorem wpe_stop (v : Value) (P : Value → IProp GF) :
     wpe (stop (Label := Label) v) P = P v := by
   rw [wpe_unfold]
@@ -1379,16 +1577,16 @@ theorem wpe_act (a : Label) (p : Proc Value Label) (P : Value → IProp GF) :
           ▷ wpe q.car P) := by
   rw [wpe_unfold]
   unfold wpe_pre
-  rw [show unfold (act a p) = Sum.inr (Hyperspace.singleton (a, Later.next p)) from unfold_fold (Sum.inr _)]
+  rw [show unfold (act a p) = Sum.inr (Sum.inr (Hyperspace.singleton (a, Later.next p))) from unfold_fold (Sum.inr _)]
 
-/-- The existential precondition of a process whose unfolding is `Sum.inr s`. -/
+/-- The existential precondition of a process with visible successors `s`. -/
 theorem wpe_fold_inr (s : Hyperspace (Label × Later (Proc Value Label))) (P : Value → IProp GF) :
-    wpe (fold (Sum.inr s)) P =
+    wpe (fold (Sum.inr (Sum.inr s))) P =
       iprop(∃ (a : Label) (q : Later (Proc Value Label)),
         ⌜(a, q) ∈ s⌝ ∗ ▷ wpe q.car P) := by
   rw [wpe_unfold]
   unfold wpe_pre
-  rw [unfold_fold (Sum.inr s)]
+  rw [unfold_fold (Sum.inr (Sum.inr s))]
 
 /-- Introducing the existential precondition of `act a p`. -/
 theorem wpe_act_intro (a : Label) (p : Proc Value Label) (P : Value → IProp GF) :
