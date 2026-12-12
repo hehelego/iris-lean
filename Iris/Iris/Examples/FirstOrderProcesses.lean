@@ -1315,14 +1315,14 @@ def Step (p : Proc Value Label) (a : Label) (q : Proc Value Label) : Prop :=
   ∃ s , unfold p = Sum.inr (Sum.inr s) ∧ (a, Later.next q) ∈ s
 
 /-- A silent step consumes one delay constructor. -/
-def DelayStep (p q : Proc Value Label) : Prop :=
+def TauStep (p q : Proc Value Label) : Prop :=
   unfold p = Sum.inr (Sum.inl (Later.next q))
 
 /-- Finite runs record visible labels and can take silent steps anywhere. -/
 inductive Runs : Proc Value Label → List Label → Proc Value Label → Prop
   | nil : Runs p [] p
   | step : Step p a r → Runs r labs q → Runs p (a :: labs) q
-  | delay : DelayStep p r → Runs r labs q → Runs p labs q
+  | tau : TauStep p r → Runs r labs q → Runs p labs q
 
 /-- The set of all endpoints of runs of `p` with labels `labs`. -/
 def traces (p : Proc Value Label) (labs : List Label) : Proc Value Label → Prop :=
