@@ -367,6 +367,17 @@ theorem dist_iff_mem2I [Sbi PROP] [OFE A] {s t : Hyperspace A} :
 
 end HyperspaceMembership
 
+-- Discharge the goal with a `Sum.inl x ≡ Sum.inr y` hypothesis
+syntax "isum_contra " ident : tactic
+macro_rules
+  | `(tactic| isum_contra $h:ident) => do
+    let hyp ← `(specPat| $h:ident)
+    `(tactic|
+      (ihave hSum := sum_equivI $$ $hyp
+       first
+       | solve | iexfalso; iexact hSum
+       | isum_contra hSum))
+
 /- 
    An operational semantics of a F-coalgebra
    ⬝ halt
@@ -455,11 +466,7 @@ private theorem delay_later_embed (x : X) (x' : Later X) :
     simp [delay, delay', proc_later_embed, Sum.mapO, h]
   · exact BIBase.BiEntails.rfl
   · exact BIBase.BiEntails.rfl
-  · isplit <;> iintro H
-    all_goals
-      ihave H := sum_equivI $$ H
-      iexfalso
-      iapply sum_equivI $$ H
+  · isplit <;> iintro H <;> isum_contra H
 
 def trans (x : X) (a : Label) (x' : Later X) : PROP := iprop(
   match g x with
@@ -469,6 +476,20 @@ def trans' (x : X) (a : Label) (x' : X) : PROP := iprop(
   match g' x with
   | .inr (.inr s) => (a, x') ∈ s
   | _ => False)
+
+omit [Inhabited Label] [BILaterContractive PROP] in
+/-- Validity of an internal transition gives membership at every step index. -/
+theorem trans_valid_iff (x : X) (a : Label) (x' : Later X) :
+    (⊢@{PROP} trans g x a x') ↔
+      ∃ s, g x = Sum.inr (Sum.inr s) ∧ (a, x') ∈ s := by
+  have false_valid : (⊢@{PROP} False) ↔ False :=
+    (SbiUnfold.empValid_iff (Qi := fun _ => False)).trans
+      ⟨fun h => h 0, fun h _ => h⟩
+  rcases h : g x with v | d | s
+  · simp [trans, h, false_valid]
+  · simp [trans, h, false_valid]
+  · simp [trans, h, internalMem']
+    exact SbiUnfold.empValid_iff (Qi := fun n => Hyperspace.mem (a, x') s n)
 
 omit [Inhabited Label] [BILaterContractive PROP] in
 private theorem trans_later_embed (x : X) (a : Label) (x' : Later X) :
@@ -543,25 +564,6 @@ instance trans'_ne3 : NonExpansive₃ (trans' g' : X → Label → X → PROP) w
     rcases H1 : g' x1 with v1 | d1 | s1 <;> rcases H2 : g' x2 with v2 | d2 | s2
       <;> rw [H1, H2] at hgx <;> first | exact .rfl | exact hgx.elim | skip
     exact internalMem'_ne2.ne (Prod.mk_ne.ne ha hx') (dist_ext_right (dist_ext_right hgx))
-
-omit [Inhabited Label] [BILaterContractive PROP] in
-theorem halt_trans_contradict (x : X) (v : Value) (a : Label) (x' : Later X) :
-  ⊢@{PROP} halt g x v -∗ trans g x a x' -∗ False := by
-    iintro Hhalt Htrans
-    rcases h : g x with v | s
-    · isimp [trans, h] at Htrans
-      iexact Htrans
-    · isimp [halt, h] at Hhalt
-      iapply sum_equivI $$ Hhalt
-omit [Inhabited Label] [BILaterContractive PROP] in
-theorem halt'_trans'_contradict (x : X) (v : Value) (a : Label) (x' : X) :
-  ⊢@{PROP} halt' g' x v -∗ trans' g' x a x' -∗ False := by
-    iintro Hhalt Htrans
-    rcases h : g' x with v | s
-    · isimp [trans', h] at Htrans
-      iexact Htrans
-    · isimp [halt', h] at Hhalt
-      iapply sum_equivI $$ Hhalt
 
 end InternalHaltTrans
 
@@ -775,8 +777,6 @@ instance IsBisimulation'_absorbing {R : X -n> Y -n> PROP} [∀ x y, Absorbing (R
     infer_instance
 
 def bisimilar.pre
-  (g1 : X -n> ProcF Value Label X X)
-  (g2 : Y -n> ProcF Value Label Y Y)
   (R : X -n> Y -n> PROP) : X -n> Y -n> PROP := by
     refine ⟨ fun x => ⟨ fun y => ?_, ⟨ ?ne1 ⟩ ⟩, ⟨ ?ne2 ⟩ ⟩
     exact iprop((∀ a x', trans g1 x a x' → ∃ y', trans g2 y a y' ∧ ▷ R x'.car y'.car)
@@ -1009,8 +1009,7 @@ theorem bisimilar_final_equal :
       { exact internalEq.of_equiv Hg2 }
       ihave Hh1 := H $$ %v2 Hh2
       isimp [halt, Hg1] at Hh1
-      iexfalso
-      iapply sum_equivI $$ Hh1
+      isum_contra Hh1
     }
     {
       icases Hr with ⟨-, -, -, -, -, Hdelay⟩
@@ -1019,9 +1018,7 @@ theorem bisimilar_final_equal :
       icases Hdelay $$ %e He with ⟨%d, Hstep⟩
       icases Hstep with ⟨Hd, -⟩
       isimp [delay, Hg1] at Hd
-      ihave Hd := sum_equivI $$ Hd
-      iexfalso
-      iapply sum_equivI $$ Hd
+      isum_contra Hd
     }
     iapply internalEq.of_internalEquiv_ne
     let f := Prod.mapO (Hom.id (α := Label)) (laterMap (final_homo g1))
@@ -1090,10 +1087,7 @@ theorem final_equal_bisimilar :
   let g := Prod.mapO (Hom.id (α := Label)) (laterMap (final_homo g2))
   rcases Hg1 : g1 x with v | d | s <;> rcases Hg2 : g2 y with w | e | t
   all_goals isimp [OFunctor.map, Sum.mapO, Prod.mapO] at Hr
-  all_goals first
-    | solve | iexfalso; iapply sum_equivI $$ Hr
-    | solve | ihave #Hinner := sum_equivI $$ Hr; iexfalso; iapply sum_equivI $$ Hinner
-    | skip
+  all_goals try isum_contra Hr
   · ihave #Hvalues := sum_equivI $$ Hr
     isimp [trans, halt, Hg1, Hg2]
     repeat' isplit
@@ -1118,8 +1112,7 @@ theorem final_equal_bisimilar :
     all_goals
       iintro %u H
       isimp [delay, Hg1, Hg2] at H
-      iexfalso
-      iapply sum_equivI $$ H
+      isum_contra H
   · ihave #Hinner := sum_equivI $$ Hr
     ihave #Hdelay := sum_equivI $$ Hinner
     isimp [trans, halt, delay, Hg1, Hg2]
@@ -1131,11 +1124,9 @@ theorem final_equal_bisimilar :
       iexfalso
       iexact H
     · iintro %v H
-      iexfalso
-      iapply sum_equivI $$ H
+      isum_contra H
     · iintro %v H
-      iexfalso
-      iapply sum_equivI $$ H
+      isum_contra H
     · iintro %x' #Hx
       ihave #Hdx := sum_equivI $$ Hx
       ihave #Hdx := sum_equivI $$ Hdx
@@ -1207,17 +1198,13 @@ theorem final_equal_bisimilar :
         iexact Hx
       · iapply later_equivI_mp $$ Hstep
     · iintro %u #H
-      iexfalso
-      iapply sum_equivI $$ H
+      isum_contra H
     · iintro %u #H
-      iexfalso
-      iapply sum_equivI $$ H
+      isum_contra H
     all_goals
       iintro %u H
       isimp [delay, Hg1, Hg2] at H
-      ihave H := sum_equivI $$ H
-      iexfalso
-      iapply sum_equivI $$ H
+      isum_contra H
 
 /-- [final_homo] is fully abstract with respect to bisimilarity.
   In deed, it captures all unfolding behavoir. -/
@@ -1337,28 +1324,6 @@ theorem coalgebraic_bisimulation_final_equal {R} [COFE R] (p1 : R -n> X) (p2 : R
     · iapply internalEq.symm $$ Heq2
 
 end bisim
-
-section TraceSemantics
-
-/-- `Step p a q`: the process `p` may take a step labelled `a` to the process `q`. -/
-def Step (p : Proc Value Label) (a : Label) (q : Proc Value Label) : Prop :=
-  ∃ s , unfold p = Sum.inr (Sum.inr s) ∧ (a, Later.next q) ∈ s
-
-/-- A silent step consumes one delay constructor. -/
-def TauStep (p q : Proc Value Label) : Prop :=
-  unfold p = Sum.inr (Sum.inl (Later.next q))
-
-/-- Finite runs record visible labels and can take silent steps anywhere. -/
-inductive Runs : Proc Value Label → List Label → Proc Value Label → Prop
-  | nil : Runs p [] p
-  | step : Step p a r → Runs r labs q → Runs p (a :: labs) q
-  | tau : TauStep p r → Runs r labs q → Runs p labs q
-
-/-- The set of all endpoints of runs of `p` with labels `labs`. -/
-def traces (p : Proc Value Label) (labs : List Label) : Proc Value Label → Prop :=
-  fun q => Runs p labs q
-
-end TraceSemantics
 
 section WeakestPre
 
@@ -1507,11 +1472,11 @@ theorem wpa_act_intro (a : Label) (p : Proc Value Label) (P : Value → IProp GF
   dsimp only
   iexact H
 
-/-- The general step rule: a step takes the precondition of the target. -/
+/-- A valid transition yields the universal precondition of its target. -/
 theorem wpa_step_elim {p : Proc Value Label} {a : Label} {q : Proc Value Label}
-    {P : Value → IProp GF} (h : Step p a q) :
+    {P : Value → IProp GF} (h : ⊢ trans unfold p a (Later.next q)) :
     wpa p P ⊢ ▷ wpa q P := by
-  obtain ⟨s, hunf, hmem⟩ := h
+  obtain ⟨s, hunf, hmem⟩ := (trans_valid_iff unfold p a (Later.next q)).mp h
   rw [wpa_unfold]
   unfold wpa_pre
   rw [hunf]
@@ -1523,12 +1488,10 @@ theorem wpa_step_elim {p : Proc Value Label} {a : Label} {q : Proc Value Label}
 /-- A looping process satisfies every safety precondition: it never terminates. -/
 theorem wpa_loop (a : Label) (P : Value → IProp GF) :
     ⊢ wpa (loop a) P := by
-  iapply loeb_weak
-  iintro HLöb
+  iloeb as IH
   conv => rhs; rw [loop_unfold]
   iapply wpa_act_intro
-  iexact HLöb
-  itrivial
+  iexact IH
 
 theorem wpa_wait_zero (a : Label) (v : Value) (P : Value → IProp GF) :
     wpa (wait a 0 v) P = P v := wpa_stop v P
@@ -1644,11 +1607,11 @@ theorem wpe_act_elim (a : Label) (p : Proc Value Label) (P : Value → IProp GF)
   dsimp only
   iexact Hrec
 
-/-- A concrete step introduces the existential precondition of its source. -/
+/-- A valid transition introduces the existential precondition of its source. -/
 theorem wpe_step_intro {p : Proc Value Label} {a : Label} {q : Proc Value Label}
-    {P : Value → IProp GF} (h : Step p a q) :
+    {P : Value → IProp GF} (h : ⊢ trans unfold p a (Later.next q)) :
     ▷ wpe q P ⊢ wpe p P := by
-  obtain ⟨s, hunf, hmem⟩ := h
+  obtain ⟨s, hunf, hmem⟩ := (trans_valid_iff unfold p a (Later.next q)).mp h
   conv => rhs; rw [wpe_unfold]
   unfold wpe_pre
   rw [hunf]
