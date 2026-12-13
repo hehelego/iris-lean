@@ -6,6 +6,7 @@ module
 
 public import Iris.Examples.ClosedProofs
 public import Iris.Examples.FirstOrderProcesses
+public import Iris.Examples.HigherOrderProcesses
 public import Iris.Examples.Fix
 public import Iris.Examples.HeapLang
 public import Iris.Examples.IProp

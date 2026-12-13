@@ -6,6 +6,7 @@ public import Iris.Algebra.Hyperspace
 public import Iris.Instances.IProp
 public import Iris.BI.DerivedLaws
 public import Iris.BI.Plainly
+public import Iris.Examples.HyperspaceMembership
 
 @[expose] public section
 
@@ -68,6 +69,39 @@ theorem fold_inj {x y : Proc1 Value Label} (H : fold x = fold y) : x = y := by
 theorem unfold_inj {x y : Proc Value Label} (H : unfold x = unfold y) : x = y := by
   rw [← fold_unfold x, ← fold_unfold y]
   rw [H]
+
+section constructors
+
+/-- Build an element of a nested sum type by trying `Sum.inl`/`Sum.inr` and
+finally using an assumption from the context. -/
+syntax "solve_sum" : tactic
+macro_rules
+  | `(tactic| solve_sum) =>
+    `(tactic|
+      (first
+       | assumption
+       | (apply Sum.inl; solve_sum)
+       | (apply Sum.inr; solve_sum)))
+
+macro "solve_ne_inj" fold:term : tactic =>
+  `(tactic|
+    (constructor
+     case f =>
+       intro
+       apply ($fold).f
+       solve_sum
+     case ne =>
+       constructor
+       intros
+       apply ($fold).ne.ne
+       repeat (first | apply dist_inl | apply dist_inr | assumption)))
+
+noncomputable def Proc.Ret : Value -n> Proc Value Label := by solve_ne_inj fold
+noncomputable def Proc.Tau : Later (Proc Value Label) -n> Proc Value Label := by solve_ne_inj fold
+noncomputable def Proc.Tick : Proc Value Label -n> Proc Value Label := Proc.Tau.comp ⟨ Later.next, inferInstance ⟩
+noncomputable def Proc.Branch : Hyperspace (Label × Later (Proc Value Label))-n> Proc Value Label := by solve_ne_inj fold
+
+end constructors
 
 /- fold : F D → D, unfold : D → F D
 
@@ -211,161 +245,13 @@ theorem init_homo_of_fold : init_homo (Value := Value) (Label := Label) fold = H
 
 end InitialFinal
 
--- TODO: lemmas move to Hyperspace.lean
-section HyperspaceMembership
+export HyperspaceMembership (internalMem internalMem_holds internalMem_ne2
+  internalMem' internalMem'_persistent internalMem'_absorbing internalMem'_ne2
+  completion_of_chain_dist mem_mapI map_memI dist_iff_mem2I)
 
-scoped notation:50 x " ∈{" n "} " s:51 => Hyperspace.mem x s n
-
-/-- y ∈ₙ map f s ↔ ∃ x ∈ₙ s ∧ y ≡ₙ f x  -/
-theorem Hyperspace.mem_map [OFE A] [OFE B] {f : A -n> B} {s : Hyperspace A} {n : Nat} {y : B} :
-  y ∈{n} Hyperspace.map f s → ∃ x, x ∈{n} s ∧ y ≡{n}≡ f x := by
-    intro H
-    induction s using Completion.ind with
-    | mk s =>
-      simp [Hyperspace.map_mk, Hyperspace.mem_mk, Hyperspace.agreeHom] at *
-      obtain ⟨ b, Hmem, Hby ⟩ := H
-      generalize s.chain n = a at *
-      induction a using Agree.ind with
-      | mk ag =>
-        simp at Hmem
-        obtain ⟨a, Hmem, rfl⟩ := Hmem
-        exists a
-        constructor
-        · exists a
-        · assumption
-
-/-- x ∈ₙ s → f x ∈ₙ map f s -/
-theorem Hyperspace.map_mem [OFE A] [OFE B] {f : A -n> B} {s : Hyperspace A} {n : Nat} {x : A} :
-  x ∈{n} s → f x ∈{n} Hyperspace.map f s := by
-    intro H
-    induction s using Completion.ind with
-    | mk s =>
-      simp [Hyperspace.map_mk, Hyperspace.mem_mk, Hyperspace.agreeHom] at *
-      obtain ⟨ b, Hmem, Hby ⟩ := H
-      generalize s.chain n = a at *
-      induction a using Agree.ind with
-      | mk ag =>
-        exists f b
-        simp [Agree.map_mk, Agree.mem_mk]
-        constructor
-        · exists b
-        · apply f.ne.ne
-          assumption
-
--- TODO: place this lemma into Chain.lean
-theorem completion_of_chain_dist [OFE A] {s t : Chain A} {n : Nat} :
-  Completion.mk s ≡{n}≡ Completion.mk t ↔ s n ≡{n}≡ t n := by
-    constructor
-    · intro h
-      exact h n (Nat.le_refl _)
-    · intro h m hm
-      calc
-        s m ≡{m}≡ s n := (s.cauchy hm).symm
-        _ ≡{m}≡ t n := h.le hm
-        _ ≡{m}≡ t m := t.cauchy hm
-
-/-- s ≡ₙ t ↔ (∀ x ∈ s, ∃ y ∈ t, x ≡ₙ y) ∧ (∀ y ∈ t, ∃ x ∈ s, x ≡ₙ y) -/
-theorem Hyperspace.dist_iff_mem2 [OFE A] {s t : Hyperspace A} {n : Nat} :
-    s ≡{n}≡ t ↔
-      (∀ x, x ∈{n} s → ∃ y, y ∈{n} t ∧ x ≡{n}≡ y) ∧
-      (∀ y, y ∈{n} t → ∃ x, x ∈{n} s ∧ x ≡{n}≡ y) := by
-  induction s, t using Completion.ind₂ with
-  | mk s t =>
-    rw [completion_of_chain_dist]
-    simp only [Hyperspace.mem_mk]
-    generalize s n = sn
-    generalize t n = tn
-    constructor
-    · intro h
-      constructor
-      · rintro x ⟨a, ha, hxa⟩
-        obtain ⟨b, hb, hab⟩ := Agree.exists_mem_of_dist h ha
-        exact ⟨b, ⟨b, hb, .rfl⟩, hxa.trans hab⟩
-      · rintro y ⟨b, hb, hyb⟩
-        obtain ⟨a, ha, hba⟩ := Agree.exists_mem_of_dist h.symm hb
-        exact ⟨a, ⟨a, ha, .rfl⟩, (hyb.trans hba).symm⟩
-    · intro ⟨hst, hts⟩
-      induction sn, tn using Agree.ind₂ with
-      | _ a b =>
-        simp only [Agree.mem_mk] at hst hts
-        constructor
-        · intro x hx
-          obtain ⟨y, ⟨z, hz, hyz⟩, hxy⟩ := hst x ⟨x, hx, .rfl⟩
-          exact ⟨z, hz, hxy.trans hyz⟩
-        · intro y hy
-          obtain ⟨x, ⟨z, hz, hxz⟩, hxy⟩ := hts y ⟨y, hy, .rfl⟩
-          exact ⟨z, hz, hxz.symm.trans hxy⟩
-
-def internalMem [OFE A] (a : A) (s : Hyperspace A) : SiProp where
-  holds := Hyperspace.mem a s
-  closed := flip Hyperspace.mem_antitone
-
-@[simp] theorem internalMem_holds [OFE A] {a : A} {s : Hyperspace A} {n : Nat} :
-    (internalMem a s).holds n ↔ Hyperspace.mem a s n := .rfl
-
-instance internalMem_ne2 [OFE A] : NonExpansive₂ (internalMem (A := A)) where
-  ne n a b hab s t hst m hle := by
-    simp [internalMem_holds]
-    induction s, t using Completion.ind₂ with
-    | mk s t =>
-      simp only [Hyperspace.mem_mk]
-      replace hst := Completion.dist_mk.mp hst m hle
-      replace hab := hab.le hle
-      constructor
-      · rintro ⟨x, hx, hax⟩
-        obtain ⟨y, hy, hxy⟩ := Agree.exists_mem_of_dist hst hx
-        obtain hby := hab.symm.trans (hax.trans hxy)
-        exact ⟨y, hy, hby⟩
-      · rintro ⟨y, hy, hby⟩
-        obtain ⟨x, hx, hyx⟩ := Agree.exists_mem_of_dist hst.symm hy
-        obtain hax := hab.trans (hby.trans hyx)
-        exact ⟨x, hx, hax⟩
-
-def internalMem' [Sbi PROP] [OFE A] (a : A) (s : Hyperspace A) : PROP
-  := siPure (internalMem a s)
-
-instance internalMem'_persistent [Sbi PROP] [OFE A] (a : A) (s : Hyperspace A) :
-    Persistent (internalMem' (PROP := PROP) a s) := by
-  unfold internalMem'
-  infer_instance
-
-instance internalMem'_absorbing [Sbi PROP] [OFE A] (a : A) (s : Hyperspace A) :
-    Absorbing (internalMem' (PROP := PROP) a s) := by
-  unfold internalMem'
-  infer_instance
-
-instance internalMem'_ne2 [Sbi PROP] [OFE A]
-  : NonExpansive₂ (internalMem' (A := A) (PROP := PROP)) where
-  ne _ _ _ h₁ _ _ h₂ := Sbi.siPure_ne.ne (internalMem_ne2.ne h₁ h₂)
-
-macro_rules
-  | `(iprop($x ∈%$tk $s)) => ``($(wrapIprop tk ``internalMem') $x $s)
-
-theorem mem_mapI [Sbi PROP] [OFE A] [OFE B] {f : A -n> B} {s : Hyperspace A} {y : B} :
-    y ∈ Hyperspace.map f s ⊢@{PROP} ∃ x, x ∈ s ∗ y ≡ f x := by
-  simp only [internalMem']
-  sbi_unfold
-  exact fun _ => Hyperspace.mem_map
-
-theorem map_memI [Sbi PROP] [OFE A] [OFE B] {f : A -n> B} {s : Hyperspace A} {x : A} :
-    x ∈ s ⊢@{PROP} f x ∈ Hyperspace.map f s := by
-  simp only [internalMem']
-  sbi_unfold
-  exact fun _ => Hyperspace.map_mem
-
-theorem dist_iff_mem2I [Sbi PROP] [OFE A] {s t : Hyperspace A} :
-    s ≡ t ⊣⊢@{PROP} (∀ x, x ∈ s → ∃ y, y ∈ t ∧ x ≡ y) ∧ (∀ y, y ∈ t → ∃ x, x ∈ s ∧ x ≡ y) := by
-  simp only [internalMem']
-  sbi_unfold
-  intro n
-  constructor
-  · intro h
-    exact ⟨fun x _ hm hx => (Hyperspace.dist_iff_mem2.mp (h.le hm)).1 x hx,
-      fun y _ hm hy => (Hyperspace.dist_iff_mem2.mp (h.le hm)).2 y hy⟩
-  · rintro ⟨hst, hts⟩
-    exact Hyperspace.dist_iff_mem2.mpr ⟨fun x => hst x n .refl, fun y => hts y n .refl⟩
-
-end HyperspaceMembership
+namespace Hyperspace
+export HyperspaceMembership.Hyperspace (mem_map map_mem dist_iff_mem2)
+end Hyperspace
 
 -- Discharge the goal with a `Sum.inl x ≡ Sum.inr y` hypothesis
 syntax "isum_contra " ident : tactic
@@ -395,7 +281,8 @@ variable [Sbi PROP] [BILaterContractive PROP]
     Embedding a F-coalgebra into a (F ∘ ▸)-coalgebra.
 -/
 noncomputable def proc_later_embed : X -n> ProcF Value Label X X :=
-  (Sum.mapO Hom.id (Sum.mapO Hom.id
+  (Sum.mapO Hom.id
+  (Sum.mapO Hom.id
     (Hyperspace.map (Prod.mapO Hom.id ⟨Later.next, inferInstance⟩)))).comp g'
 
 def halt (x : X) (v : Value) : PROP := iprop(g x ≡ Sum.inl v)
@@ -664,7 +551,7 @@ theorem bisimulation_later_embed (R : X -n> Y -n> PROP) :
     iapply (halt_later_embed g2' y v).mpr
     iapply Hhalt
     iapply (halt_later_embed g1' x v).mp $$ Hv
-  · icases Hclauses with ⟨-, -, -, Hhalt, -⟩
+  · icases Hclauses with ⟨-, -, -, Hhalt⟩
     iintro %v #Hv
     iapply (halt_later_embed g1' x v).mpr
     iapply Hhalt
@@ -705,16 +592,16 @@ instance IsBisimulation_ne : NonExpansive (IsBisimulation (PROP := PROP) g1 g2) 
       refine and_ne.ne ((trans_ne3 g1).ne .rfl .rfl .rfl) ?_
       apply later_ne.ne; apply hr
     · refine forall_ne (fun v => imp_ne.ne ?_ ?_)
-      exact (halt_ne2 g1).ne .rfl .rfl
-      exact (halt_ne2 g2).ne .rfl .rfl
+      exact (halt_ne2 _).ne .rfl .rfl
+      exact (halt_ne2 _).ne .rfl .rfl
     · refine forall_ne (fun v => imp_ne.ne ?_ ?_)
-      exact (halt_ne2 g2).ne .rfl .rfl
-      exact (halt_ne2 g1).ne .rfl .rfl
-    · refine forall_ne (fun _ => imp_ne.ne ((delay_ne2 g1).ne .rfl .rfl) ?_)
-      refine exists_ne (fun _ => and_ne.ne ((delay_ne2 g2).ne .rfl .rfl) ?_)
+      exact (halt_ne2 _).ne .rfl .rfl
+      exact (halt_ne2 _).ne .rfl .rfl
+    · refine forall_ne (fun _ => imp_ne.ne ((delay_ne2 _).ne .rfl .rfl) ?_)
+      refine exists_ne (fun _ => and_ne.ne ((delay_ne2 _).ne .rfl .rfl) ?_)
       apply later_ne.ne; apply hr
-    · refine forall_ne (fun _ => imp_ne.ne ((delay_ne2 g2).ne .rfl .rfl) ?_)
-      refine exists_ne (fun _ => and_ne.ne ((delay_ne2 g1).ne .rfl .rfl) ?_)
+    · refine forall_ne (fun _ => imp_ne.ne ((delay_ne2 _).ne .rfl .rfl) ?_)
+      refine exists_ne (fun _ => and_ne.ne ((delay_ne2 _).ne .rfl .rfl) ?_)
       apply later_ne.ne; apply hr
 
 instance IsBisimulation'_ne : NonExpansive (IsBisimulation' (PROP := PROP) g1' g2') where
@@ -734,11 +621,11 @@ instance IsBisimulation'_ne : NonExpansive (IsBisimulation' (PROP := PROP) g1' g
       refine and_ne.ne ((trans'_ne3 g1').ne .rfl .rfl .rfl) ?_
       apply hr
     · refine forall_ne (fun v => imp_ne.ne ?_ ?_)
-      exact (halt'_ne2 g1').ne .rfl .rfl
-      exact (halt'_ne2 g2').ne .rfl .rfl
+      exact (halt'_ne2 _).ne .rfl .rfl
+      exact (halt'_ne2 _).ne .rfl .rfl
     · refine forall_ne (fun v => imp_ne.ne ?_ ?_)
-      exact (halt'_ne2 g2').ne .rfl .rfl
-      exact (halt'_ne2 g1').ne .rfl .rfl
+      exact (halt'_ne2 _).ne .rfl .rfl
+      exact (halt'_ne2 _).ne .rfl .rfl
     · refine forall_ne (fun _ => imp_ne.ne (Dist.rfl) ?_)
       refine exists_ne (fun _ => and_ne.ne (Dist.rfl) ?_)
       apply later_ne.ne; apply hr
@@ -786,86 +673,84 @@ def bisimilar.pre
               ∧ (∀ x', delay g1 x x' → ∃ y', delay g2 y y' ∧ ▷ R x'.car y'.car)
               ∧ (∀ y', delay g2 y y' → ∃ x', delay g1 x x' ∧ ▷ R x'.car y'.car))
     case ne1 =>
-      intro n y1 y2 Hy
-      refine and_ne.ne ?_ (and_ne.ne ?_ (and_ne.ne ?_ (and_ne.ne ?_ (and_ne.ne ?_ ?_))))
+      intro n y1 hy Hy
+      repeat' refine and_ne.ne ?_ ?_
       · refine forall_ne (fun a => forall_ne (fun x' => ?_))
-        refine imp_ne.ne ((trans_ne3 g1).ne .rfl .rfl .rfl) ?_
+        refine imp_ne.ne ((trans_ne3 _).ne .rfl .rfl .rfl) ?_
         refine exists_ne (fun y' => ?_)
-        refine and_ne.ne ((trans_ne3 g2).ne Hy .rfl .rfl) ?_
+        refine and_ne.ne ((trans_ne3 _).ne Hy .rfl .rfl) ?_
         apply later_ne.ne; apply R.ne.ne; apply Dist.rfl
       · refine forall_ne (fun a => forall_ne (fun y' => ?_))
-        refine imp_ne.ne ((trans_ne3 g2).ne Hy .rfl .rfl) ?_
+        refine imp_ne.ne ((trans_ne3 _).ne Hy .rfl .rfl) ?_
         refine exists_ne (fun x' => ?_)
-        refine and_ne.ne ((trans_ne3 g1).ne .rfl .rfl .rfl) ?_
+        refine and_ne.ne ((trans_ne3 _).ne .rfl .rfl .rfl) ?_
         apply later_ne.ne; apply R.ne.ne; apply Dist.rfl
       · refine forall_ne (fun v => imp_ne.ne ?_ ?_)
-        exact (halt_ne2 g1).ne .rfl .rfl
-        exact (halt_ne2 g2).ne Hy .rfl
+        exact (halt_ne2 _).ne .rfl .rfl
+        exact (halt_ne2 _).ne Hy .rfl
       · refine forall_ne (fun v => imp_ne.ne ?_ ?_)
-        exact (halt_ne2 g2).ne Hy .rfl
-        exact (halt_ne2 g1).ne .rfl .rfl
-      · refine forall_ne (fun _ => imp_ne.ne ((delay_ne2 g1).ne .rfl .rfl) ?_)
-        refine exists_ne (fun _ => and_ne.ne ((delay_ne2 g2).ne Hy .rfl) ?_)
+        exact (halt_ne2 _).ne Hy .rfl
+        exact (halt_ne2 _).ne .rfl .rfl
+      · refine forall_ne (fun _ => imp_ne.ne ((delay_ne2 _).ne .rfl .rfl) ?_)
+        refine exists_ne (fun _ => and_ne.ne ((delay_ne2 _).ne Hy .rfl) ?_)
         exact .rfl
-      · refine forall_ne (fun _ => imp_ne.ne ((delay_ne2 g2).ne Hy .rfl) ?_)
-        refine exists_ne (fun _ => and_ne.ne ((delay_ne2 g1).ne .rfl .rfl) ?_)
+      · refine forall_ne (fun _ => imp_ne.ne ((delay_ne2 _).ne Hy .rfl) ?_)
+        refine exists_ne (fun _ => and_ne.ne ((delay_ne2 _).ne .rfl .rfl) ?_)
         exact .rfl
     case ne2 =>
-      intro n x1 x2 Hx y
+      intro n x1 x2 hx y
       simp
-      refine and_ne.ne ?_ (and_ne.ne ?_ (and_ne.ne ?_ (and_ne.ne ?_ (and_ne.ne ?_ ?_))))
+      repeat' refine and_ne.ne ?_ ?_
       · refine forall_ne (fun a => forall_ne (fun x' => ?_))
-        refine imp_ne.ne ((trans_ne3 g1).ne Hx .rfl .rfl) ?_
+        refine imp_ne.ne ((trans_ne3 _).ne hx .rfl .rfl) ?_
         refine exists_ne (fun y' => ?_)
-        refine and_ne.ne ((trans_ne3 g2).ne .rfl .rfl .rfl) ?_
+        refine and_ne.ne ((trans_ne3 _).ne .rfl .rfl .rfl) ?_
         apply later_ne.ne; apply R.ne.ne; apply Dist.rfl
       · refine forall_ne (fun a => forall_ne (fun y' => ?_))
-        refine imp_ne.ne ((trans_ne3 g2).ne .rfl .rfl .rfl) ?_
+        refine imp_ne.ne ((trans_ne3 _).ne .rfl .rfl .rfl) ?_
         refine exists_ne (fun x' => ?_)
-        refine and_ne.ne ((trans_ne3 g1).ne Hx .rfl .rfl) ?_
+        refine and_ne.ne ((trans_ne3 _).ne hx .rfl .rfl) ?_
         apply later_ne.ne; apply R.ne.ne; apply Dist.rfl
       · refine forall_ne (fun v => imp_ne.ne ?_ ?_)
-        exact (halt_ne2 g1).ne Hx .rfl
-        exact (halt_ne2 g2).ne .rfl .rfl
+        exact (halt_ne2 _).ne hx .rfl
+        exact (halt_ne2 _).ne .rfl .rfl
       · refine forall_ne (fun v => imp_ne.ne ?_ ?_)
-        exact (halt_ne2 g2).ne .rfl .rfl
-        exact (halt_ne2 g1).ne Hx .rfl
-      · refine forall_ne (fun _ => imp_ne.ne ((delay_ne2 g1).ne Hx .rfl) ?_)
-        refine exists_ne (fun _ => and_ne.ne ((delay_ne2 g2).ne .rfl .rfl) ?_)
-        exact .rfl
-      · refine forall_ne (fun _ => imp_ne.ne ((delay_ne2 g2).ne .rfl .rfl) ?_)
-        refine exists_ne (fun _ => and_ne.ne ((delay_ne2 g1).ne Hx .rfl) ?_)
-        exact .rfl
+        exact (halt_ne2 _).ne .rfl .rfl
+        exact (halt_ne2 _).ne hx .rfl
+      · refine forall_ne (fun _ => imp_ne.ne ((delay_ne2 _).ne hx .rfl) ?_)
+        exact exists_ne (fun _ => and_ne.ne ((delay_ne2 _).ne .rfl .rfl) .rfl)
+      · refine forall_ne (fun _ => imp_ne.ne ((delay_ne2 _).ne .rfl .rfl) ?_)
+        exact exists_ne (fun _ => and_ne.ne ((delay_ne2 _).ne hx .rfl) .rfl)
 
 instance bisimilar.pre.contractive : Contractive (bisimilar.pre g1 g2 (PROP := PROP)) where
-  distLater_dist {n r1 r2} hr := by
+  distLater_dist hr := by
     intro x y
     simp [pre]
-    refine and_ne.ne ?_ (and_ne.ne ?_ (and_ne.ne ?_ (and_ne.ne ?_ (and_ne.ne ?_ ?_))))
+    repeat' refine and_ne.ne ?_ ?_
     · refine forall_ne (fun a => forall_ne (fun x' => ?_))
-      refine imp_ne.ne ((trans_ne3 g1).ne .rfl .rfl .rfl) ?_
+      refine imp_ne.ne ((trans_ne3 _).ne .rfl .rfl .rfl) ?_
       refine exists_ne (fun y' => ?_)
       refine and_ne.ne ((trans_ne3 g2).ne .rfl .rfl .rfl) ?_
-      apply Contractive.distLater_dist (f := later)
+      apply Contractive.distLater_dist
       intro m hle; apply hr m hle
     · refine forall_ne (fun a => forall_ne (fun y' => ?_))
       refine imp_ne.ne ((trans_ne3 g2).ne .rfl .rfl .rfl) ?_
       refine exists_ne (fun x' => ?_)
-      refine and_ne.ne ((trans_ne3 g1).ne .rfl .rfl .rfl) ?_
-      apply Contractive.distLater_dist (f := later)
+      refine and_ne.ne ((trans_ne3 _).ne .rfl .rfl .rfl) ?_
+      apply Contractive.distLater_dist
       intro m hle; apply hr m hle
     · refine forall_ne (fun v => imp_ne.ne ?_ ?_)
-      exact (halt_ne2 g1).ne .rfl .rfl
-      exact (halt_ne2 g2).ne .rfl .rfl
+      exact (halt_ne2 _).ne .rfl .rfl
+      exact (halt_ne2 _).ne .rfl .rfl
     · refine forall_ne (fun v => imp_ne.ne ?_ ?_)
-      exact (halt_ne2 g2).ne .rfl .rfl
-      exact (halt_ne2 g1).ne .rfl .rfl
-    · refine forall_ne (fun _ => imp_ne.ne ((delay_ne2 g1).ne .rfl .rfl) ?_)
-      refine exists_ne (fun _ => and_ne.ne ((delay_ne2 g2).ne .rfl .rfl) ?_)
-      exact Contractive.distLater_dist (f := later) (fun m hm => hr m hm _ _)
-    · refine forall_ne (fun _ => imp_ne.ne ((delay_ne2 g2).ne .rfl .rfl) ?_)
-      refine exists_ne (fun _ => and_ne.ne ((delay_ne2 g1).ne .rfl .rfl) ?_)
-      exact Contractive.distLater_dist (f := later) (fun m hm => hr m hm _ _)
+      exact (halt_ne2 _).ne .rfl .rfl
+      exact (halt_ne2 _).ne .rfl .rfl
+    · refine forall_ne (fun _ => imp_ne.ne ((delay_ne2 _).ne .rfl .rfl) ?_)
+      refine exists_ne (fun _ => and_ne.ne ((delay_ne2 _).ne .rfl .rfl) ?_)
+      exact Contractive.distLater_dist (fun m hm => hr m hm _ _)
+    · refine forall_ne (fun _ => imp_ne.ne ((delay_ne2 _).ne .rfl .rfl) ?_)
+      refine exists_ne (fun _ => and_ne.ne ((delay_ne2 _).ne .rfl .rfl) ?_)
+      exact Contractive.distLater_dist (fun m hm => hr m hm _ _)
 
 def bisimilar : X -n> Y -n> PROP := fixpoint (bisimilar.pre g1 g2)
 
@@ -981,11 +866,11 @@ theorem bisimilar_final_equal :
     ihave #Hd : delay g1 x d $$ []
     { exact internalEq.of_equiv Hg1 }
     icases Hdelay $$ %d Hd with ⟨%e, Hstep⟩
+    iapply internalEq.of_internalEquiv_ne
     iapply internalEq.trans
-      (b := fold (Sum.inr (Sum.inl (laterMap (final_homo g2) e))))
+      (b := Sum.inr (Sum.inl (laterMap (final_homo g2) e)))
     isplit
-    · iapply internalEq.of_internalEquiv_ne
-      ieval (change _ ⊢@{PROP}
+    · ieval (change _ ⊢@{PROP}
         (Sum.inr (Sum.inl (laterMap (final_homo g1) d)) : Proc1 Value Label) ≡
           Sum.inr (Sum.inl (laterMap (final_homo g2) e)))
       iapply (sum_equivI _ _).mpr
@@ -1000,7 +885,7 @@ theorem bisimilar_final_equal :
     · icases Hstep with ⟨#He, -⟩
       isimp [delay] at He
       irewrite [He]
-      { exact (internalEq.ne_r _).comp (fold.comp _).ne }
+      { exact (internalEq.ne_r _).comp (OFunctor.map _ _).ne }
       exact internalEq.refl
   · rcases Hg2 : g2 y with v2 | e | t
     {
@@ -1327,23 +1212,17 @@ end bisim
 
 section WeakestPre
 
-noncomputable def stop (v : Value) : Proc Value Label :=
-  fold (Sum.inl v)
-
-noncomputable def tau (p : Proc Value Label) : Proc Value Label :=
-  fold (Sum.inr (Sum.inl (Later.next p)))
-
 noncomputable abbrev one_succ (a : Label) (p : Proc Value Label) :=
   Hyperspace.singleton (a, Later.next p)
 
 noncomputable def act (a : Label) (p : Proc Value Label) : Proc Value Label :=
-  fold (Sum.inr (Sum.inr (one_succ a p)))
+  Proc.Branch (one_succ a p)
 
 noncomputable def choose (a : Label) (p q : Proc Value Label) : Proc Value Label :=
-  fold (Sum.inr (Sum.inr (one_succ a p ∪ one_succ a q)))
+  Proc.Branch (one_succ a p ∪ one_succ a q)
 
 noncomputable def branch (a b : Label) (p q : Proc Value Label) : Proc Value Label :=
-  fold (Sum.inr (Sum.inr (one_succ a p ∪ one_succ b q)))
+  Proc.Branch (one_succ a p ∪ one_succ b q)
 
 /-- `act` is contractive: the recursive occurrence is guarded by `Later`. -/
 instance act_contractive (a : Label) :
@@ -1369,7 +1248,7 @@ theorem loop_unfold (a : Label) :
 
 /-- Wait `k` steps (performing `a` each time), then terminate with `v`. -/
 noncomputable def wait (a : Label) : Nat → Value → Proc Value Label
-  | 0, v => stop v
+  | 0, v => Proc.Ret v
   | k + 1, v => act a (wait a k v)
 
 /-! ## Weakest precondition -/
@@ -1397,12 +1276,11 @@ instance wpa_pre_contractive (P : Value → IProp GF) :
     unfold wpa_pre
     split
     · exact .rfl
-    · exact Contractive.distLater_dist (f := BI.later) (fun m hm => H m hm _)
+    · exact Contractive.distLater_dist (fun m hm => H m hm _)
     · refine forall_ne fun a => ?_
       refine forall_ne fun q => ?_
       refine wand_ne.ne .rfl ?_
-      exact Contractive.distLater_dist (f := BI.later)
-        (fun m hm => H m hm q.car)
+      exact Contractive.distLater_dist (fun m hm => H m hm q.car)
 
 /-- The weakest precondition: if a run of `p` ends in a value `v`, then `P v` holds. -/
 noncomputable def wpa (p : Proc Value Label) (P : Value → IProp GF) : IProp GF :=
@@ -1418,35 +1296,32 @@ theorem wpa_unfold (p : Proc Value Label) (P : Value → IProp GF) :
   exact congrArg (fun f => f p) (fixpoint_unfold (f := (wpa_pre P).toContractiveHom))
 
 /-- A value satisfies its postcondition immediately. -/
-theorem wpa_tau (p : Proc Value Label) (P : Value → IProp GF) :
-    wpa (tau p) P = iprop(▷ wpa p P) := by
+theorem wpa_tick (p : Proc Value Label) (P : Value → IProp GF) :
+    wpa (Proc.Tick p) P = iprop(▷ wpa p P) := by
   conv => lhs; rw [wpa_unfold]
-  simp [wpa_pre, tau, unfold_fold]
+  simp [wpa_pre, Proc.Tick, Proc.Tau, unfold_fold]
 
-theorem wpa_stop (v : Value) (P : Value → IProp GF) :
-    wpa (stop (Label := Label) v) P = P v := by
-  rw [wpa_unfold]
-  unfold wpa_pre
-  rw [show unfold (stop v) = Sum.inl v from unfold_fold (Sum.inl v)]
+theorem wpa_ret (v : Value) (P : Value → IProp GF) :
+    wpa (Proc.Ret (Label := Label) v) P = P v := by
+  conv => lhs; rw [wpa_unfold]
+  simp [wpa_pre, Proc.Ret, unfold_fold]
 
 /-- The unfolding of the weakest precondition of a prefixed process. -/
 theorem wpa_act (a : Label) (p : Proc Value Label) (P : Value → IProp GF) :
     wpa (act a p) P =
       iprop(∀ (b : Label) (q : Later (Proc Value Label)),
         ⌜(b, q) ∈ Hyperspace.singleton (a, Later.next p)⌝ -∗ ▷ wpa q.car P) := by
-  rw [wpa_unfold]
-  unfold wpa_pre
-  rw [show unfold (act a p) = Sum.inr (Sum.inr (Hyperspace.singleton (a, Later.next p))) from unfold_fold (Sum.inr _)]
+  conv => lhs; rw [wpa_unfold]
+  simp [wpa_pre, act, Proc.Branch, unfold_fold]
 
 /-- The universal precondition of a process with visible successors `s`. -/
-theorem wpa_fold_inr (s : Hyperspace (Label × Later (Proc Value Label)))
+theorem wpa_branch (s : Hyperspace (Label × Later (Proc Value Label)))
     (P : Value → IProp GF) :
-    wpa (fold (Sum.inr (Sum.inr s))) P =
-      iprop(∀ (a : Label) (q : Later (Proc Value Label)),
+    wpa (Proc.Branch s) P =
+      iprop(∀ a (q : Later (Proc Value Label)),
         ⌜(a, q) ∈ s⌝ -∗ ▷ wpa q.car P) := by
-  rw [wpa_unfold]
-  unfold wpa_pre
-  rw [unfold_fold (Sum.inr (Sum.inr s))]
+  conv => lhs; rw [wpa_unfold]
+  simp [wpa_pre, Proc.Branch, unfold_fold]
 
 /-- Eliminating the weakest precondition of `act a p`. -/
 theorem wpa_act_elim (a : Label) (p : Proc Value Label) (P : Value → IProp GF) :
@@ -1494,7 +1369,7 @@ theorem wpa_loop (a : Label) (P : Value → IProp GF) :
   iexact IH
 
 theorem wpa_wait_zero (a : Label) (v : Value) (P : Value → IProp GF) :
-    wpa (wait a 0 v) P = P v := wpa_stop v P
+    wpa (wait a 0 v) P = P v := wpa_ret v P
 
 /-- Waiting finitely many steps preserves a pure postcondition. -/
 theorem wpa_wait_of (a : Label) (k : Nat) (v : Value) (P : Value → Prop) (h : P v) :
@@ -1530,11 +1405,11 @@ instance wpe_pre_contractive (P : Value → IProp GF) :
     unfold wpe_pre
     split
     · exact .rfl
-    · exact Contractive.distLater_dist (f := BI.later) (fun m hm => H m hm _)
+    · exact Contractive.distLater_dist (fun m hm => H m hm _)
     · refine exists_ne fun a => ?_
       refine exists_ne fun q => ?_
       refine sep_ne.ne .rfl ?_
-      exact Contractive.distLater_dist (f := BI.later)
+      exact Contractive.distLater_dist
         (fun m hm => H m hm q.car)
 
 /-- Existential weakest precondition: some run of `p` terminates in a value satisfying `P`. -/
@@ -1551,16 +1426,15 @@ theorem wpe_unfold (p : Proc Value Label) (P : Value → IProp GF) :
   exact congrArg (fun f => f p) (fixpoint_unfold (f := (wpe_pre P).toContractiveHom))
 
 /-- A value satisfies its existential postcondition immediately. -/
-theorem wpe_tau (p : Proc Value Label) (P : Value → IProp GF) :
-    wpe (tau p) P = iprop(▷ wpe p P) := by
+theorem wpe_tick (p : Proc Value Label) (P : Value → IProp GF) :
+    wpe (Proc.Tick p) P = iprop(▷ wpe p P) := by
   conv => lhs; rw [wpe_unfold]
-  simp [wpe_pre, tau, unfold_fold]
+  simp [wpe_pre, Proc.Tick, Proc.Tau, unfold_fold]
 
-theorem wpe_stop (v : Value) (P : Value → IProp GF) :
-    wpe (stop (Label := Label) v) P = P v := by
-  rw [wpe_unfold]
-  unfold wpe_pre
-  rw [show unfold (stop v) = Sum.inl v from unfold_fold (Sum.inl v)]
+theorem wpe_ret (v : Value) (P : Value → IProp GF) :
+    wpe (Proc.Ret (Label := Label) v) P = P v := by
+  conv => lhs; rw [wpe_unfold]
+  simp [wpe_pre, Proc.Ret, unfold_fold]
 
 /-- The unfolding of the existential precondition of a prefixed process. -/
 theorem wpe_act (a : Label) (p : Proc Value Label) (P : Value → IProp GF) :
@@ -1568,18 +1442,16 @@ theorem wpe_act (a : Label) (p : Proc Value Label) (P : Value → IProp GF) :
       iprop(∃ (b : Label) (q : Later (Proc Value Label)),
         ⌜(b, q) ∈ Hyperspace.singleton (a, Later.next p)⌝ ∗
           ▷ wpe q.car P) := by
-  rw [wpe_unfold]
-  unfold wpe_pre
-  rw [show unfold (act a p) = Sum.inr (Sum.inr (Hyperspace.singleton (a, Later.next p))) from unfold_fold (Sum.inr _)]
+  conv => lhs; rw [wpe_unfold]
+  simp [wpe_pre, act, Proc.Branch, unfold_fold]
 
 /-- The existential precondition of a process with visible successors `s`. -/
-theorem wpe_fold_inr (s : Hyperspace (Label × Later (Proc Value Label))) (P : Value → IProp GF) :
-    wpe (fold (Sum.inr (Sum.inr s))) P =
+theorem wpe_branch (s : Hyperspace (Label × Later (Proc Value Label))) (P : Value → IProp GF) :
+    wpe (Proc.Branch s) P =
       iprop(∃ (a : Label) (q : Later (Proc Value Label)),
         ⌜(a, q) ∈ s⌝ ∗ ▷ wpe q.car P) := by
-  rw [wpe_unfold]
-  unfold wpe_pre
-  rw [unfold_fold (Sum.inr (Sum.inr s))]
+  conv => lhs; rw [wpe_unfold]
+  simp [wpe_pre, Proc.Branch, unfold_fold]
 
 /-- Introducing the existential precondition of `act a p`. -/
 theorem wpe_act_intro (a : Label) (p : Proc Value Label) (P : Value → IProp GF) :
@@ -1624,7 +1496,7 @@ theorem wpe_step_intro {p : Proc Value Label} {a : Label} {q : Proc Value Label}
     iexact H
 
 theorem wpe_wait_zero (a : Label) (v : Value) (P : Value → IProp GF) :
-    wpe (wait a 0 v) P = P v := wpe_stop v P
+    wpe (wait a 0 v) P = P v := wpe_ret v P
 
 /-- Waiting finitely many steps preserves a pure existential postcondition. -/
 theorem wpe_wait_of (a : Label) (k : Nat) (v : Value) (P : Value → Prop) (h : P v) :
@@ -1647,7 +1519,7 @@ theorem wpe_wait_of (a : Label) (k : Nat) (v : Value) (P : Value → Prop) (h : 
 theorem wpa_branch_intro (a : Label) (p q : Proc Value Label) (P : Value → IProp GF) :
     (▷ wpa p P) ∗ (▷ wpa q P) ⊢ wpa (choose a p q) P := by
   unfold choose
-  rw [wpa_fold_inr]
+  rw [wpa_branch]
   iintro ⟨Hp, Hq⟩
   iintro %b %r %Hmem
   rcases (Hyperspace.mem_union _ _ _).mp Hmem with Hmem | Hmem
@@ -1670,7 +1542,7 @@ theorem wpa_branch_intro (a : Label) (p q : Proc Value Label) (P : Value → IPr
 theorem wpa_branch_elim_left (a : Label) (p q : Proc Value Label) (P : Value → IProp GF) :
     wpa (choose a p q) P ⊢ ▷ wpa p P := by
   unfold choose
-  rw [wpa_fold_inr]
+  rw [wpa_branch]
   iintro H
   have hmem : (a, Later.next p) ∈
       (Hyperspace.singleton (a, Later.next p) ∪
@@ -1685,7 +1557,7 @@ theorem wpa_branch_elim_left (a : Label) (p q : Proc Value Label) (P : Value →
 theorem wpa_branch_elim_right (a : Label) (p q : Proc Value Label) (P : Value → IProp GF) :
     wpa (choose a p q) P ⊢ ▷ wpa q P := by
   unfold choose
-  rw [wpa_fold_inr]
+  rw [wpa_branch]
   iintro H
   have hmem : (a, Later.next q) ∈
       (Hyperspace.singleton (a, Later.next p) ∪
@@ -1700,7 +1572,7 @@ theorem wpa_branch_elim_right (a : Label) (p q : Proc Value Label) (P : Value �
 theorem wpe_branch_intro_left (a : Label) (p q : Proc Value Label) (P : Value → IProp GF) :
     ▷ wpe p P ⊢ wpe (choose a p q) P := by
   unfold choose
-  rw [wpe_fold_inr]
+  rw [wpe_branch]
   iintro H
   iexists a, Later.next p
   isplit
@@ -1714,7 +1586,7 @@ theorem wpe_branch_intro_left (a : Label) (p q : Proc Value Label) (P : Value �
 theorem wpe_branch_intro_right (a : Label) (p q : Proc Value Label) (P : Value → IProp GF) :
     ▷ wpe q P ⊢ wpe (choose a p q) P := by
   unfold choose
-  rw [wpe_fold_inr]
+  rw [wpe_branch]
   iintro H
   iexists a, Later.next q
   isplit
@@ -1728,7 +1600,7 @@ theorem wpe_branch_intro_right (a : Label) (p q : Proc Value Label) (P : Value �
 theorem wpe_branch_elim (a : Label) (p q : Proc Value Label) (P : Value → IProp GF) :
     wpe (choose a p q) P ⊢ (▷ wpe p P) ∨ (▷ wpe q P) := by
   unfold choose
-  rw [wpe_fold_inr]
+  rw [wpe_branch]
   iintro ⟨%b, %r, %Hmem, Hrec⟩
   rcases (Hyperspace.mem_union _ _ _).mp Hmem with Hmem | Hmem
   · ileft
