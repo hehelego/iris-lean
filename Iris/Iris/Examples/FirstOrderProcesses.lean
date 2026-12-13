@@ -123,6 +123,15 @@ theorem final_homo_unique (H : have Fk := OFunctor.map (F := ProcF _ _) k k; unf
     simp at Hx
     rw [← fold_unfold (k x), Hx]
 
+/-- On the RDE solution domain [D].
+    [1 : D → D] is a co-algebra homomorphism [unfold → unfold].
+    Therefore it is the final homomorphism for the final co-algebra [unfold]
+  -/
+theorem final_homo_of_unfold : final_homo (Value := Value) (Label := Label) unfold = Hom.id := by
+  symm
+  apply final_homo_unique
+  simp [OFunctor.map_id_eq]
+
 private theorem final_homo_uniqueI' [Sbi PROP] :
   k ≡ mix_coalg g k ⊢@{PROP} k ≡ final_homo g := by
     iloeb as IH
@@ -190,6 +199,15 @@ theorem init_homo_unique (H : have Fh := (OFunctor.map (F := ProcF _ _) h h); h.
     have Hy : (h.comp fold) y = (f.comp Fh) y := by rw [H]
     simp at Hy
     rw [Hy, unfold_fold]
+
+/-- On the RDE solution domain [D].
+    [1 : D → D] is a algebra homomorphism [fold → fold].
+    Therefore it is the initial homomorphism for the initial-algebra [fold]
+  -/
+theorem init_homo_of_fold : init_homo (Value := Value) (Label := Label) fold = Hom.id := by
+  symm
+  apply final_homo_unique
+  simp [OFunctor.map_id_eq]
 
 end InitialFinal
 
@@ -1209,6 +1227,18 @@ theorem final_fully_abstract :
   isplit
   · iapply final_equal_bisimilar
   · iapply bisimilar_final_equal
+
+/-- endo-bisimilarity on the semantic domain coincide with equality. -/
+theorem proc_bisimilar_equal (p q : Proc Value Label) :
+    bisimilar unfold unfold p q ⊣⊢@{PROP} p ≡ q := by
+  have h : final_equal unfold unfold p q = (iprop(p ≡ q) : PROP) := by
+    simp only [final_equal, final_homo_of_unfold, Hom.id_apply]
+  rw [← h]
+  constructor
+  · iintro Hr
+    iapply bisimilar_final_equal $$ Hr
+  · iintro Hr
+    iapply final_equal_bisimilar $$ Hr
 
 /-- bisimilar relation with one system -/
 def endo_bisismilar : X -n> X -n> PROP := bisimilar g1 g1
