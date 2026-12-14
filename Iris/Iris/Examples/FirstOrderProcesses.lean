@@ -6,7 +6,7 @@ public import Iris.Algebra.Hyperspace
 public import Iris.Instances.IProp
 public import Iris.BI.DerivedLaws
 public import Iris.BI.Plainly
-public import Iris.Examples.HyperspaceMembership
+public import Iris.Examples.HyperspaceBind
 
 @[expose] public section
 
@@ -1209,6 +1209,1152 @@ theorem coalgebraic_bisimulation_final_equal {R} [COFE R] (p1 : R -n> X) (p2 : R
     · iapply internalEq.symm $$ Heq2
 
 end bisim
+
+/-! ## CCS case study following the JFP'25 Choice Trees paper
+  https://github.com/vellvm/ctrees/tree/v2.0/examples/CCS
+-/
+namespace GCCS
+
+def chan := String
+
+instance : DecidableEq chan := inferInstanceAs (DecidableEq String)
+
+inductive action where
+  | Send (c : chan)
+  | Rcv (c : chan)
+  deriving DecidableEq
+
+def action.op : action → action
+  | .Send c => .Rcv c
+  | .Rcv c => .Send c
+
+@[simp] theorem action.op_op (a : action) : a.op.op = a := by
+  cases a <;> rfl
+
+def action.channel : action → chan
+  | .Send c | .Rcv c => c
+
+def action.areOpposite (a b : action) : Bool := decide (a = b.op)
+
+/-- FOND process labels: `1 + action` 1 for CCS silent tau steps. -/
+abbrev StepLabel := Option action
+def StepLabel.tau : StepLabel := none
+def StepLabel.visible (a : action) : StepLabel := some a
+
+instance : COFE StepLabel := COFE.ofDiscrete _
+instance : Inhabited StepLabel := inferInstance
+instance : OFE.Discrete StepLabel := ⟨fun h => h⟩
+
+/-- Whether a label exposes a communication on the given channel. -/
+def StepLabel.usesChannel (c : chan) (l : StepLabel) : Bool :=
+  match l with
+  | some a => decide (a.channel = c)
+  | none => false
+
+inductive Term where
+  | nil
+  | tau (p : Term)
+  | actThen (a : action) (p : Term)
+  | parallel (p q : Term)
+  | choice (p q : Term)
+  | restrict (c : chan) (p : Term)
+  | replicate (p : Term)
+
+/-! CCS constructor notation from the Choice Trees Rocq development.
+Activate it with `open scoped Iris.Examples.FirstOrderProcesses.GCCS.CCSNotations`. -/
+namespace CCSNotations
+
+scoped notation "nil" => Term.nil
+scoped notation:80 (priority := high) a:81 " · " p:80 => Term.actThen a p
+scoped notation:80 "τ" " ⋅ " p:80 => Term.tau p
+scoped infixl:65 " ∥ " => Term.parallel
+scoped infixl:66 " ⊕ " => Term.choice
+scoped notation:80 p:81 " ∖ " c:81 => Term.restrict c p
+scoped prefix:75 "!" => Term.replicate
+scoped prefix:max "↑" => action.Send
+scoped prefix:max "↓" => action.Rcv
+
+end CCSNotations
+
+instance : COFE Term := COFE.ofDiscrete _
+instance : OFE.Discrete Term := ⟨fun h => h⟩
+
+section Operational
+
+open scoped CCSNotations
+
+/-- The one-step labeled operational semantics of CCS. -/
+inductive Step : Term → StepLabel → Term → Prop where
+  | act : Step (l · p) l p
+  | silent : Step (τ ⋅ p) .tau p
+  | choiceLeft : Step p l p' → Step (p ⊕ q) l p'
+  | choiceRight : Step q l q' → Step (p ⊕ q) l q'
+  | parallelLeft : Step p l p' → Step (p ∥ q) l (p' ∥ q)
+  | parallelRight : Step q l q' → Step (p ∥ q) l (p ∥ q')
+  | synchronize : Step p (.visible a) p' → Step q (.visible a.op) q' →
+      Step (p ∥ q) .tau (p' ∥ q')
+  | restrict : Step p l p' → l.usesChannel c = false →
+      Step (p ∖ c) l (p' ∖ c)
+  | replicate : Step (p ∥ !p) l p' → Step (!p) l p'
+
+def ex (p q : Term) : Term :=
+  ((↑"a" · p ⊕ ↑"b" · nil) ∥ ↓"a" · q) ∖ "a"
+
+theorem ex_tau (p q : Term) :
+    Step (ex p q) .tau ((p ∥ q) ∖ "a") :=
+  .restrict (.synchronize (.choiceLeft .act) .act) rfl
+
+theorem ex_send (p q : Term) :
+    Step (ex p q) (.visible (.Send "b"))
+      ((nil ∥ (↓ "a" · q)) ∖ "a") :=
+  .restrict (.parallelLeft (.choiceRight .act)) (by decide)
+
+theorem ex_step (p q r : Term) (l : StepLabel) :
+    Step (ex p q) l r →
+    (l = .tau ∧ r = (p ∥ q) ∖ "a")
+    ∨ (l = .visible (↑ "b") ∧
+        r = (nil ∥ (↓ "a" · q)) ∖ "a") := by
+  intro h
+  unfold ex at h
+  cases h with
+  | restrict h hchannel =>
+    cases h with
+    | parallelLeft h =>
+      cases h with
+      | choiceLeft h =>
+        cases h
+        contradiction
+      | choiceRight h =>
+        cases h
+        exact Or.inr ⟨rfl, rfl⟩
+    | parallelRight h =>
+      cases h
+      contradiction
+    | synchronize hleft hright =>
+      cases hleft with
+      | choiceLeft h =>
+        cases h
+        cases hright
+        exact Or.inl ⟨rfl, rfl⟩
+      | choiceRight h =>
+        cases h
+        generalize heq : StepLabel.visible (↑ "b").op = l at hright
+        cases hright
+        have hne : ("b" : chan) ≠ "a" := by decide
+        replace heq := Option.some.inj heq
+        contradiction
+
+end Operational
+
+def StrongSimulation (R : Term → Term → Prop) : Prop :=
+  ∀ ⦃p q⦄, R p q → ∀ ⦃l p'⦄, Step p l p' → ∃ q', Step q l q' ∧ R p' q'
+
+def StrongBisimulation (R : Term → Term → Prop) : Prop :=
+  StrongSimulation R ∧ StrongSimulation (flip R)
+
+def StrongBisimilar (p q : Term) : Prop :=
+  ∃ R, StrongBisimulation R ∧ R p q
+
+theorem strongBisimilar_isBisimulation : StrongBisimulation StrongBisimilar := by
+  constructor
+  · intro p q hpq l p' hstep
+    obtain ⟨R, hR, hrel⟩ := hpq
+    obtain ⟨q', hstep', hrel'⟩ := hR.1 hrel hstep
+    exact ⟨q', hstep', R, hR, hrel'⟩
+  · intro p q hqp l p' hstep
+    obtain ⟨R, hR, hrel⟩ := hqp
+    obtain ⟨q', hstep', hrel'⟩ := hR.2 hrel hstep
+    exact ⟨q', hstep', R, hR, hrel'⟩
+
+/-! ### Denotational semantics
+
+The CCS fragment uses the return node for deadlock and a branch edge labeled
+`none` for a silent step. Operators transform the outgoing hyperspaces directly.
+An empty result is represented by the return node.
+-/
+
+open HyperspaceBind
+
+abbrev Process := Proc Unit StepLabel
+
+noncomputable def inactive : Process := Proc.Ret ()
+
+private abbrev Transition := StepLabel × Later Process
+private abbrev Transitions := Head Transition
+
+private noncomputable def readHead : Process -n> Transitions where
+  f p := match unfold p with
+    | .inr (.inr s) => some s
+    | _ => none
+  ne.ne n p q h := by
+    have hu := unfold.ne.ne h
+    rcases hp : unfold p with v | d | s <;> rcases hq : unfold q with w | e | t <;>
+      rw [hp, hq] at hu <;> first | exact .rfl | exact hu.elim | skip
+    have hu' : (Sum.inr s : Later Process ⊕ Hyperspace Transition) ≡{n}≡ Sum.inr t :=
+      dist_ext_right hu
+    exact (dist_ext_right hu' : s ≡{n}≡ t)
+
+private noncomputable def fromHead : Transitions -n> Process where
+  f
+    | none => inactive
+    | some s => Proc.Branch s
+  ne.ne n s t h := by
+    cases s <;> cases t
+    · exact .rfl
+    · cases h
+    · cases h
+    · exact Proc.Branch.ne.ne h
+
+private theorem read_fromHead (s : Transitions) : readHead (fromHead s) = s := by
+  cases s with
+  | none =>
+    have h : unfold inactive = Sum.inl () := unfold_fold _
+    change (match unfold inactive with | .inr (.inr s) => some s | _ => none) = none
+    rw [h]
+  | some s =>
+    have h : unfold (Proc.Branch s) = Sum.inr (Sum.inr s) := unfold_fold _
+    change (match unfold (Proc.Branch s) with | .inr (.inr s) => some s | _ => none) = some s
+    rw [h]
+
+private noncomputable def emit (keep : Bool) (e : Transition) : Transitions :=
+  if keep then single e else none
+
+private theorem emit_dist (keep : Bool) (h : e ≡{n}≡ e') :
+    emit keep e ≡{n}≡ emit keep e' := by
+  cases keep
+  · exact .rfl
+  · exact Hyperspace.singleton_ne.ne h
+
+private theorem emit_finite (keep : Bool) (e : Transition) : Finite (emit keep e) := by
+  cases keep
+  · exact .empty
+  · exact .singleton e
+
+private noncomputable def transform (keep : StepLabel → Bool)
+    (f : Later Process -n> Later Process) : Transition -n> Transitions where
+  f e := emit (keep e.1) (e.1, f e.2)
+  ne.ne _ _ _ h := by
+    rw [OFE.Discrete.discrete (dist_fst h)]
+    exact emit_dist _ (dist_prod_ext .rfl (f.ne.ne (dist_snd h)))
+
+private theorem transform_dist (keep : StepLabel → Bool)
+    {f g : Later Process -n> Later Process} (h : ∀ x, f x ≡{n}≡ g x) (e : Transition) :
+    transform keep f e ≡{n}≡ transform keep g e :=
+  emit_dist _ (dist_prod_ext .rfl (h _))
+
+private noncomputable def image (s : Transitions) (f : Later Process -n> Later Process) :
+    Transitions :=
+  bind s (transform (fun _ => true) f)
+
+private theorem image_dist {f g : Later Process -n> Later Process}
+    (hs : s ≡{n}≡ t) (hf : ∀ x, f x ≡{n}≡ g x) : image s f ≡{n}≡ image t g :=
+  bind_dist hs (transform_dist _ hf)
+
+private def canSync (l k : StepLabel) : Bool :=
+  match l, k with
+  | some a, some b => a.areOpposite b
+  | _, _ => false
+
+private theorem canSync_true (l k : StepLabel) :
+    canSync l k = true ↔ ∃ a, l = .visible a ∧ k = .visible a.op := by
+  cases l <;> cases k <;> simp [canSync, StepLabel.visible, action.areOpposite]
+  rename_i a b
+  exact ⟨fun h => by rw [h, action.op_op], fun h => by rw [h, action.op_op]⟩
+
+private abbrev Target := Later Process
+private abbrev TargetMap : Type := Target × Target -n> Target
+
+private noncomputable def syncRight (f : TargetMap) (a : Transition) : Transition -n> Transitions where
+  f b := emit (canSync a.1 b.1) (.tau, f (a.2, b.2))
+  ne.ne _ _ _ h := by
+    rw [OFE.Discrete.discrete (dist_fst h)]
+    exact emit_dist _ (dist_prod_ext .rfl (f.ne.ne (dist_prod_ext .rfl (dist_snd h))))
+
+private theorem syncRight_dist {f g : TargetMap} (hf : ∀ xy, f xy ≡{n}≡ g xy)
+    (ha : a ≡{n}≡ a') (b : Transition) : syncRight f a b ≡{n}≡ syncRight g a' b := by
+  change emit (canSync a.1 b.1) (.tau, f (a.2, b.2)) ≡{n}≡
+    emit (canSync a'.1 b.1) (.tau, g (a'.2, b.2))
+  rw [OFE.Discrete.discrete (dist_fst ha)]
+  exact emit_dist _ (dist_prod_ext .rfl ((hf _).trans (g.ne.ne (dist_prod_ext (dist_snd ha) .rfl))))
+
+private noncomputable def syncLeft (f : TargetMap) (t : Transitions) : Transition -n> Transitions where
+  f a := bind t (syncRight f a)
+  ne.ne _ _ _ h := bind_dist .rfl (syncRight_dist (fun _ => .rfl) h)
+
+private noncomputable def syncs (f : TargetMap) (s t : Transitions) : Transitions :=
+  bind s (syncLeft f t)
+
+private theorem syncs_dist {f g : TargetMap} (hf : ∀ xy, f xy ≡{n}≡ g xy)
+    (hs : s ≡{n}≡ s') (ht : t ≡{n}≡ t') : syncs f s t ≡{n}≡ syncs g s' t' :=
+  bind_dist hs fun _ => bind_dist ht (syncRight_dist hf .rfl)
+
+private noncomputable def withRight [OFE A] [OFE B] [OFE C] (f : A × B -n> C) (q : B) :
+    A -n> C :=
+  ⟨fun p => f (p, q), ⟨fun {_ _ _} h => f.ne.ne (dist_prod_ext h .rfl)⟩⟩
+
+private noncomputable def withLeft [OFE A] [OFE B] [OFE C] (f : A × B -n> C) (p : A) :
+    B -n> C :=
+  ⟨fun q => f (p, q), ⟨fun {_ _ _} h => f.ne.ne (dist_prod_ext .rfl h)⟩⟩
+
+private noncomputable def laterPair (f : Process × Process -n> Process) : TargetMap where
+  f xy := Later.next (f (xy.1.car, xy.2.car))
+  ne.ne _ _ _ h := fun m hm => f.ne.ne
+    (dist_prod_ext (dist_fst h m hm) (dist_snd h m hm))
+
+private theorem laterPair_dist {f g : Process × Process -n> Process} (hf : DistLater n f g)
+    (hp : p ≡{n}≡ p') (hq : q ≡{n}≡ q') :
+    laterPair f (p, q) ≡{n}≡ laterPair g (p', q') := by
+  intro m hm
+  exact (hf m hm _).trans (g.ne.ne (dist_prod_ext (hp m hm) (hq m hm)))
+
+@[no_expose] noncomputable def actionPrefix (l : StepLabel) (p : Process) : Process :=
+  fromHead (single (l, Later.next p))
+
+@[no_expose] noncomputable def choice : Process × Process -n> Process where
+  f pq := fromHead (union (readHead pq.1) (readHead pq.2))
+  ne.ne _ _ _ h := fromHead.ne.ne (union_dist
+    (readHead.ne.ne (dist_fst h)) (readHead.ne.ne (dist_snd h)))
+
+private def allowed (c : chan) (l : StepLabel) : Bool := !l.usesChannel c
+
+private noncomputable def restrictedHead (c : chan) (f : Process -n> Process) (s : Transitions) :
+    Transitions :=
+  bind s (transform (allowed c) (laterMap f))
+
+private noncomputable def restrictBody (c : chan) (f : Process -n> Process) : Process -n> Process where
+  f p := fromHead (restrictedHead c f (readHead p))
+  ne.ne _ _ _ h := fromHead.ne.ne (bind_dist (readHead.ne.ne h) fun _ => .rfl)
+
+private instance (c : chan) : Contractive (restrictBody c) where
+  distLater_dist hf _ := fromHead.ne.ne (bind_dist .rfl
+    (transform_dist _ fun _ m hm => hf m hm _))
+
+/-- Block visible communications on the channel and keep the restriction on every continuation. -/
+@[no_expose] noncomputable def restrict (c : chan) : Process -n> Process :=
+  fixpoint (restrictBody c)
+
+private theorem restrict_eq (c : chan) (p : Process) :
+    restrict c p = fromHead (restrictedHead c (restrict c) (readHead p)) :=
+  congrArg (· p) (fixpoint_unfold (restrictBody c).toContractiveHom)
+
+private noncomputable def parallelHead (f : Process × Process -n> Process) (pq : Process × Process)
+    (s t : Transitions) : Transitions :=
+  let step := laterPair f
+  union (image s (withRight step (Later.next pq.2)))
+    (union (image t (withLeft step (Later.next pq.1))) (syncs step s t))
+
+private theorem parallelHead_dist {f g : Process × Process -n> Process}
+    (hf : DistLater n f g) (h : pq ≡{n}≡ pq')
+    (hs : s ≡{n}≡ s') (ht : t ≡{n}≡ t') :
+    parallelHead f pq s t ≡{n}≡ parallelHead g pq' s' t' :=
+  union_dist (image_dist hs fun _ => laterPair_dist hf .rfl (dist_snd h).distLater)
+    (union_dist (image_dist ht fun _ => laterPair_dist hf (dist_fst h).distLater .rfl)
+      (syncs_dist (fun _ => laterPair_dist hf .rfl .rfl) hs ht))
+
+private noncomputable def parallelBody (f : Process × Process -n> Process) :
+    Process × Process -n> Process where
+  f pq := fromHead (parallelHead f pq (readHead pq.1) (readHead pq.2))
+  ne.ne _ _ _ h := fromHead.ne.ne (parallelHead_dist .rfl h
+    (readHead.ne.ne (dist_fst h)) (readHead.ne.ne (dist_snd h)))
+
+private instance : Contractive parallelBody where
+  distLater_dist hf _ := fromHead.ne.ne (parallelHead_dist hf .rfl .rfl .rfl)
+
+/-- Interleave either process, or synchronize a pair of complementary communications. -/
+@[no_expose] noncomputable def parallel : Process × Process -n> Process := fixpoint parallelBody
+
+private theorem parallel_eq (p q : Process) :
+    parallel (p, q) = fromHead (parallelHead parallel (p, q) (readHead p) (readHead q)) :=
+  congrArg (· (p, q)) (fixpoint_unfold parallelBody.toContractiveHom)
+
+private noncomputable def replicationHead (f : Process × Process -n> Process)
+    (pq : Process × Process) (s t : Transitions) : Transitions :=
+  let par := laterPair parallel
+  let next := withRight (laterPair f) (Later.next pq.2)
+  let current := withLeft par (Later.next pq.1)
+  union (image s next) (union (image t (next.comp current))
+    (union (syncs (next.comp par) s t) (syncs (next.comp (current.comp par)) t t)))
+
+private theorem replicationHead_dist {f g : Process × Process -n> Process}
+    (hf : DistLater n f g) (h : pq ≡{n}≡ pq')
+    (hs : s ≡{n}≡ s') (ht : t ≡{n}≡ t') :
+    replicationHead f pq s t ≡{n}≡ replicationHead g pq' s' t' := by
+  have hp := (dist_fst h).distLater
+  have hq := (dist_snd h).distLater
+  exact union_dist (image_dist hs fun _ => laterPair_dist hf .rfl hq)
+    (union_dist (image_dist ht fun _ => laterPair_dist hf (laterPair_dist .rfl hp .rfl) hq)
+      (union_dist (syncs_dist (fun _ => laterPair_dist hf .rfl hq) hs ht)
+        (syncs_dist (fun _ => laterPair_dist hf (laterPair_dist .rfl hp .rfl) hq) ht ht)))
+
+private noncomputable def replicationBody (f : Process × Process -n> Process) :
+    Process × Process -n> Process where
+  f pq := fromHead (replicationHead f pq (readHead pq.1) (readHead pq.2))
+  ne.ne _ _ _ h := fromHead.ne.ne (replicationHead_dist .rfl h
+    (readHead.ne.ne (dist_fst h)) (readHead.ne.ne (dist_snd h)))
+
+private instance : Contractive replicationBody where
+  distLater_dist hf _ := fromHead.ne.ne (replicationHead_dist hf .rfl .rfl .rfl)
+
+/-- Run a process alongside a persistent server. A step can involve the current
+process, one fresh copy, the current process and a copy, or two fresh copies. -/
+@[no_expose] noncomputable def parallelReplicate : Process × Process -n> Process :=
+  fixpoint replicationBody
+
+private theorem parallelReplicate_eq (p q : Process) :
+    parallelReplicate (p, q) =
+      fromHead (replicationHead parallelReplicate (p, q) (readHead p) (readHead q)) :=
+  congrArg (· (p, q)) (fixpoint_unfold replicationBody.toContractiveHom)
+
+noncomputable def replicate (p : Process) : Process := parallelReplicate (p, p)
+
+/-- Interpret CCS compositionally in the first-order process domain. -/
+noncomputable def denote : Term → Process
+  | .nil => inactive
+  | .tau p => actionPrefix .tau (denote p)
+  | .actThen l p => actionPrefix (.visible l) (denote p)
+  | .choice p q => choice (denote p, denote q)
+  | .parallel p q => parallel (denote p, denote q)
+  | .restrict c p => restrict c (denote p)
+  | .replicate p => replicate (denote p)
+
+local notation:65 p:66 " ∥ " q:65 => parallel (p, q)
+local notation "server(" p ", " r ")" => parallelReplicate (p, r)
+
+private theorem choice_complete (p q : Process) :
+    fromHead (readHead (choice (p, q))) = choice (p, q) := by
+  change fromHead (readHead (fromHead _)) = fromHead _
+  rw [read_fromHead]
+
+private theorem parallel_complete (p q : Process) :
+    fromHead (readHead (p ∥ q)) = p ∥ q := by
+  rw [parallel_eq p q, read_fromHead]
+
+private theorem replication_complete (p q : Process) :
+    fromHead (readHead (server(p, q))) = server(p, q) := by
+  rw [parallelReplicate_eq p q, read_fromHead]
+
+private theorem image_finite (hs : Finite s) (f : Target -n> Target) : Finite (image s f) :=
+  hs.bind _ fun a _ => emit_finite true (a.1, f a.2)
+
+private theorem syncs_finite (hs : Finite s) (ht : Finite t) (f : TargetMap) :
+    Finite (syncs f s t) :=
+  hs.bind _ fun _ _ => ht.bind _ fun _ _ => emit_finite _ _
+
+private theorem parallelHead_finite (hs : Finite s) (ht : Finite t) (f) (pq) :
+    Finite (parallelHead f pq s t) :=
+  .union (image_finite hs _) (.union (image_finite ht _) (syncs_finite hs ht _))
+
+private theorem replicationHead_finite (hs : Finite s) (ht : Finite t) (f) (pq) :
+    Finite (replicationHead f pq s t) :=
+  .union (image_finite hs _) (.union (image_finite ht _)
+    (.union (syncs_finite hs ht _) (syncs_finite ht ht _)))
+
+private theorem denote_head (p : Term) :
+    ∃ s : Transitions, Finite s ∧ denote p = fromHead s := by
+  induction p with
+  | nil => exact ⟨none, .empty, rfl⟩
+  | tau p _ => exact ⟨_, .singleton _, rfl⟩
+  | actThen l p _ => exact ⟨_, .singleton _, rfl⟩
+  | choice p q ihp ihq =>
+    obtain ⟨s, hs, hp⟩ := ihp
+    obtain ⟨t, ht, hq⟩ := ihq
+    refine ⟨union s t, .union hs ht, ?_⟩
+    change fromHead (union (readHead (denote p)) (readHead (denote q))) = _
+    rw [hp, hq, read_fromHead, read_fromHead]
+  | parallel p q ihp ihq =>
+    obtain ⟨s, hs, hp⟩ := ihp
+    obtain ⟨t, ht, hq⟩ := ihq
+    refine ⟨parallelHead parallel (denote p, denote q) s t, parallelHead_finite hs ht _ _, ?_⟩
+    change denote p ∥ denote q = _
+    rw [parallel_eq, hp, hq, read_fromHead, read_fromHead]
+  | restrict c p ih =>
+    obtain ⟨s, hs, hp⟩ := ih
+    refine ⟨restrictedHead c (restrict c) s, hs.bind _ (fun a _ => emit_finite _ _), ?_⟩
+    change restrict c (denote p) = _
+    rw [restrict_eq, hp, read_fromHead]
+  | replicate p ih =>
+    obtain ⟨s, hs, hp⟩ := ih
+    refine ⟨replicationHead parallelReplicate (denote p, denote p) s s,
+      replicationHead_finite hs hs _ _, ?_⟩
+    change server(denote p, denote p) = _
+    rw [parallelReplicate_eq, hp, read_fromHead]
+
+private theorem denote_finite (p : Term) : Finite (readHead (denote p)) := by
+  obtain ⟨s, hs, hp⟩ := denote_head p
+  rwa [hp, read_fromHead]
+
+/-- Observe a labeled transition in the first-order process domain. -/
+def HasStep (p : Process) (l : StepLabel) (q : Process) : Prop :=
+  match unfold p with
+  | .inr (.inr s) => (l, Later.next q) ∈ s
+  | _ => False
+
+private theorem hasStep_readHead (p : Process) (l : StepLabel) (q : Process) :
+    HasStep p l q ↔ mem (l, Later.next q) (readHead p) := by
+  rcases h : unfold p with v | d | s <;> simp [HasStep, readHead, h]
+  rfl
+
+theorem hasStep_iff_trans [Sbi PROP] (p q : Process) (l : StepLabel) :
+    HasStep p l q ↔ (⊢@{PROP} trans unfold p l (Later.next q)) := by
+  rw [trans_valid_iff]
+  rcases h : unfold p with v | d | s <;> simp [HasStep, h]
+
+/-- Every CCS denotation, including one with replication, has a finite set of immediate
+semantic transitions. -/
+theorem denote_finite_steps (p : Term) :
+    ∃ successors : List (StepLabel × Process),
+      ∀ l q, HasStep (denote p) l q ↔ (l, q) ∈ successors := by
+  obtain ⟨xs, hx⟩ := (denote_finite p).list
+  refine ⟨xs.map fun e => (e.1, e.2.car), fun l q => ?_⟩
+  rw [hasStep_readHead, hx, List.mem_map]
+  constructor
+  · intro hm
+    exact ⟨(l, Later.next q), hm, rfl⟩
+  · rintro ⟨⟨k, ⟨r⟩⟩, hm, he⟩
+    cases he
+    exact hm
+
+@[simp] theorem hasStep_actionPrefix (l k : StepLabel) (p q : Process) :
+    HasStep (actionPrefix l p) k q ↔ k = l ∧ q = p := by
+  rw [hasStep_readHead, actionPrefix, read_fromHead]
+  simp
+
+@[simp] theorem noStep_inactive (l : StepLabel) (p : Process) : ¬ HasStep inactive l p := by
+  rw [hasStep_readHead]
+  change ¬ mem _ (readHead (fromHead none))
+  simp [read_fromHead]
+
+private theorem memN_emit (a e : Transition) (keep : Bool) (n : Nat) :
+    memN a (emit keep e) n ↔ keep = true ∧ a ≡{n}≡ e := by
+  cases keep <;> simp [emit]
+
+private theorem mem_emit (a e : Transition) (keep : Bool) :
+    mem a (emit keep e) ↔ keep = true ∧ a = e := by
+  cases keep <;> simp [emit]
+
+/-- An observation at index `n` fixes the label and compares the continuation below `n`. -/
+private abbrev OffersAt (n : Nat) (p : Process) (l : StepLabel) (q : Process) : Prop :=
+  memN (l, Later.next q) (readHead p) n
+
+private theorem memN_image (f : Target -n> Target) (l : StepLabel) (q : Process) :
+    memN (l, Later.next q) (image s f) n ↔
+      ∃ r : Process, memN (l, Later.next r) s n ∧ DistLater n (f (Later.next r)).car q := by
+  simp only [image, memN_bind, transform, emit, ite_true, memN_single]
+  constructor
+  · rintro ⟨⟨k, ⟨r⟩⟩, hr, h⟩
+    have hk : l = k := OFE.Discrete.discrete (dist_fst h)
+    subst k
+    exact ⟨r, hr, DistLater.symm (dist_snd h)⟩
+  · rintro ⟨r, hr, h⟩
+    exact ⟨(l, Later.next r), hr, dist_prod_ext .rfl (DistLater.symm h)⟩
+
+private theorem memN_syncs (f : TargetMap) (l : StepLabel) (q : Process) :
+    memN (l, Later.next q) (syncs f s t) n ↔
+      l = .tau ∧ ∃ a b c, memN (.visible a, Later.next b) s n ∧
+        memN (.visible a.op, Later.next c) t n ∧
+        DistLater n (f (Later.next b, Later.next c)).car q := by
+  simp only [syncs, memN_bind, syncLeft, syncRight, memN_emit]
+  constructor
+  · rintro ⟨⟨k, ⟨b⟩⟩, hb, ⟨j, ⟨c⟩⟩, hc, hsync, h⟩
+    obtain ⟨a, rfl, rfl⟩ := (canSync_true k j).mp hsync
+    exact ⟨OFE.Discrete.discrete (dist_fst h), a, b, c, hb, hc, DistLater.symm (dist_snd h)⟩
+  · rintro ⟨rfl, a, b, c, hb, hc, h⟩
+    exact ⟨_, hb, _, hc, (canSync_true _ _).mpr ⟨a, rfl, rfl⟩, dist_prod_ext .rfl (DistLater.symm h)⟩
+
+private theorem offers_parallel (n : Nat) (p q : Process) (l : StepLabel) (t : Process) :
+    OffersAt n (p ∥ q) l t ↔
+      (∃ p', OffersAt n p l p' ∧ DistLater n (p' ∥ q) t) ∨
+      (∃ q', OffersAt n q l q' ∧ DistLater n (p ∥ q') t) ∨
+      (l = .tau ∧ ∃ a p' q', OffersAt n p (.visible a) p' ∧
+        OffersAt n q (.visible a.op) q' ∧ DistLater n (p' ∥ q') t) := by
+  have he := congrArg (fun x => readHead x) (parallel_eq p q)
+  rw [read_fromHead] at he
+  simp only [OffersAt, he, parallelHead, memN_union, memN_image, memN_syncs]
+  rfl
+
+private theorem offers_replication (n : Nat) (p r : Process) (l : StepLabel) (t : Process) :
+    OffersAt n (server(p, r)) l t ↔
+      (∃ p', OffersAt n p l p' ∧ DistLater n (server(p', r)) t) ∨
+      (∃ r', OffersAt n r l r' ∧ DistLater n (server(p ∥ r', r)) t) ∨
+      (l = .tau ∧ ∃ a p' r', OffersAt n p (.visible a) p' ∧ OffersAt n r (.visible a.op) r' ∧
+        DistLater n (server(p' ∥ r', r)) t) ∨
+      (l = .tau ∧ ∃ a r' r'', OffersAt n r (.visible a) r' ∧ OffersAt n r (.visible a.op) r'' ∧
+        DistLater n (server(p ∥ (r' ∥ r''), r)) t) := by
+  have he := congrArg (fun x => readHead x) (parallelReplicate_eq p r)
+  rw [read_fromHead] at he
+  simp only [OffersAt, he, replicationHead, memN_union, memN_image, memN_syncs]
+  rfl
+
+private theorem dist_of_offers {p q : Process}
+    (hp : fromHead (readHead p) = p) (hq : fromHead (readHead q) = q)
+    (h : ∀ l t, OffersAt n p l t ↔ OffersAt n q l t) : p ≡{n}≡ q := by
+  rw [← hp, ← hq]
+  apply fromHead.ne.ne
+  apply dist_iff_memN.mpr
+  rintro ⟨l, ⟨t⟩⟩
+  exact h l t
+
+section Algebra
+
+private theorem below_of_later {P : Nat → Prop} (mono : ∀ {i j}, i ≤ j → P j → P i)
+    (h : match n with | 0 => True | m + 1 => P m) (hm : m < n) : P m := by
+  cases n with
+  | zero => exact (Nat.not_lt_zero _ hm).elim
+  | succ n => exact mono (Nat.le_of_lt_succ hm) h
+
+private theorem parallel_commI [Sbi PROP] (p q : Process) :
+    ⊢@{PROP} (p ∥ q) ≡ (q ∥ p) := by
+  revert p q
+  suffices h : ⊢@{PROP} ∀ (p q : Process), (p ∥ q) ≡ (q ∥ p) by
+    intro p q
+    iapply h $$ %p %q
+  refine (entails_imp ?_).trans loeb
+  sbi_unfold
+  intro n ih p q
+  have swap (x y : Process) : DistLater n (x ∥ y) (y ∥ x) :=
+    fun m hm => below_of_later (fun hle h x y => (h x y).le hle) ih hm x y
+  apply dist_of_offers (parallel_complete p q) (parallel_complete q p)
+  have forward (p q : Process) (l : StepLabel) (t : Process) :
+      OffersAt n (p ∥ q) l t → OffersAt n (q ∥ p) l t := by
+    rw [offers_parallel, offers_parallel]
+    rintro (⟨p', hp, ht⟩ | ⟨q', hq, ht⟩ | ⟨rfl, a, p', q', hp, hq, ht⟩)
+    · exact Or.inr (Or.inl ⟨p', hp, DistLater.trans (swap q p') ht⟩)
+    · exact Or.inl ⟨q', hq, DistLater.trans (swap q' p) ht⟩
+    · exact Or.inr (Or.inr ⟨rfl, a.op, q', p', hq, by simpa using hp,
+        DistLater.trans (swap q' p') ht⟩)
+  exact fun l t => ⟨forward p q l t, forward q p l t⟩
+
+theorem parallel_comm (p q : Process) : p ∥ q = q ∥ p :=
+  internalEq_soundness (PROP := SiProp) _ _ (parallel_commI p q)
+
+private theorem distLater_par {n : Nat} {p q r s : Process}
+    (h₁ : DistLater n p q) (h₂ : DistLater n r s) : DistLater n (p ∥ r) (q ∥ s) :=
+  fun m hm => parallel.ne.ne (dist_prod_ext (h₁ m hm) (h₂ m hm))
+
+private theorem parallel_assocI [Sbi PROP] :
+    ⊢@{PROP} ∀ (p q r : Process), ((p ∥ q) ∥ r) ≡ (p ∥ (q ∥ r)) := by
+  refine (entails_imp ?_).trans loeb
+  sbi_unfold
+  intro n ih p q r
+  have assoc (x y z : Process) : DistLater n ((x ∥ y) ∥ z) (x ∥ (y ∥ z)) :=
+    fun m hm => below_of_later (fun hle h x y z => (h x y z).le hle) ih hm x y z
+  apply dist_of_offers (parallel_complete (p ∥ q) r) (parallel_complete p (q ∥ r))
+  intro l t
+  rw [offers_parallel, offers_parallel]
+  constructor
+  · rintro (⟨u, hu, ht⟩ | ⟨r', hr, ht⟩ | ⟨rfl, a, u, r', hu, hr, ht⟩)
+    · rcases (offers_parallel ..).mp hu with
+        ⟨p', hp, he⟩ | ⟨q', hq, he⟩ | ⟨rfl, a, p', q', hp, hq, he⟩
+      · exact Or.inl ⟨p', hp, DistLater.trans (DistLater.symm (assoc _ _ _)) (DistLater.trans (distLater_par he .rfl) ht)⟩
+      · exact Or.inr (Or.inl ⟨q' ∥ r, (offers_parallel ..).mpr (Or.inl ⟨q', hq, .rfl⟩),
+          DistLater.trans (DistLater.symm (assoc _ _ _)) (DistLater.trans (distLater_par he .rfl) ht)⟩)
+      · exact Or.inr (Or.inr ⟨rfl, a, p', q' ∥ r, hp,
+          (offers_parallel ..).mpr (Or.inl ⟨q', hq, .rfl⟩),
+          DistLater.trans (DistLater.symm (assoc _ _ _)) (DistLater.trans (distLater_par he .rfl) ht)⟩)
+    · exact Or.inr (Or.inl ⟨q ∥ r', (offers_parallel ..).mpr (Or.inr (Or.inl ⟨r', hr, .rfl⟩)),
+        DistLater.trans (DistLater.symm (assoc _ _ _)) ht⟩)
+    · rcases (offers_parallel ..).mp hu with
+        ⟨p', hp, he⟩ | ⟨q', hq, he⟩ | ⟨hn, _⟩
+      · exact Or.inr (Or.inr ⟨rfl, a, p', q ∥ r', hp,
+          (offers_parallel ..).mpr (Or.inr (Or.inl ⟨r', hr, .rfl⟩)),
+          DistLater.trans (DistLater.symm (assoc _ _ _)) (DistLater.trans (distLater_par he .rfl) ht)⟩)
+      · exact Or.inr (Or.inl ⟨q' ∥ r', (offers_parallel ..).mpr (Or.inr (Or.inr
+          ⟨rfl, a, q', r', hq, hr, .rfl⟩)),
+          DistLater.trans (DistLater.symm (assoc _ _ _)) (DistLater.trans (distLater_par he .rfl) ht)⟩)
+      · cases hn
+  · rintro (⟨p', hp, ht⟩ | ⟨u, hu, ht⟩ | ⟨rfl, a, p', u, hp, hu, ht⟩)
+    · exact Or.inl ⟨p' ∥ q, (offers_parallel ..).mpr (Or.inl ⟨p', hp, .rfl⟩),
+        DistLater.trans (assoc _ _ _) ht⟩
+    · rcases (offers_parallel ..).mp hu with
+        ⟨q', hq, he⟩ | ⟨r', hr, he⟩ | ⟨rfl, a, q', r', hq, hr, he⟩
+      · exact Or.inl ⟨p ∥ q', (offers_parallel ..).mpr (Or.inr (Or.inl ⟨q', hq, .rfl⟩)),
+          DistLater.trans (assoc _ _ _) (DistLater.trans (distLater_par .rfl he) ht)⟩
+      · exact Or.inr (Or.inl ⟨r', hr,
+          DistLater.trans (assoc _ _ _) (DistLater.trans (distLater_par .rfl he) ht)⟩)
+      · exact Or.inr (Or.inr ⟨rfl, a, p ∥ q', r',
+          (offers_parallel ..).mpr (Or.inr (Or.inl ⟨q', hq, .rfl⟩)), hr,
+          DistLater.trans (assoc _ _ _) (DistLater.trans (distLater_par .rfl he) ht)⟩)
+    · rcases (offers_parallel ..).mp hu with
+        ⟨q', hq, he⟩ | ⟨r', hr, he⟩ | ⟨hn, _⟩
+      · exact Or.inl ⟨p' ∥ q', (offers_parallel ..).mpr (Or.inr (Or.inr
+          ⟨rfl, a, p', q', hp, hq, .rfl⟩)),
+          DistLater.trans (assoc _ _ _) (DistLater.trans (distLater_par .rfl he) ht)⟩
+      · exact Or.inr (Or.inr ⟨rfl, a, p' ∥ q, r', (offers_parallel ..).mpr (Or.inl ⟨p', hp, .rfl⟩), hr,
+          DistLater.trans (assoc _ _ _) (DistLater.trans (distLater_par .rfl he) ht)⟩)
+      · cases hn
+
+theorem parallel_assoc (p q r : Process) : (p ∥ q) ∥ r = p ∥ (q ∥ r) :=
+  internalEq_soundness (PROP := SiProp) _ _ (by iapply parallel_assocI $$ %p %q %r)
+
+private theorem distLater_server {p q r : Process} (h : DistLater n p q) :
+    DistLater n (server(p, r)) (server(q, r)) :=
+  fun m hm => parallelReplicate.ne.ne (dist_prod_ext (h m hm) .rfl)
+
+-- Moving a process inside the persistent server gives the same guarded continuations.
+private theorem parallel_serverI [Sbi PROP] :
+    ⊢@{PROP} ∀ (p q r : Process), (p ∥ server(q, r)) ≡ server(p ∥ q, r) := by
+  refine (entails_imp ?_).trans loeb
+  sbi_unfold
+  intro n ih p q r
+  have move (x y : Process) : DistLater n (x ∥ server(y, r)) (server(x ∥ y, r)) :=
+    fun m hm => below_of_later (fun hle h x y z => (h x y z).le hle) ih hm x y r
+  apply dist_of_offers (parallel_complete p (server(q, r))) (replication_complete (p ∥ q) r)
+  intro l t
+  rw [offers_parallel, offers_replication]
+  constructor
+  · rintro (⟨p', hp, ht⟩ | ⟨u, hu, ht⟩ | ⟨rfl, a, p', u, hp, hu, ht⟩)
+    · exact Or.inl ⟨p' ∥ q, (offers_parallel ..).mpr (Or.inl ⟨p', hp, .rfl⟩),
+        DistLater.trans (DistLater.symm (move _ _)) ht⟩
+    · rcases (offers_replication ..).mp hu with
+        ⟨q', hq, he⟩ | ⟨r', hr, he⟩ | ⟨rfl, a, q', r', hq, hr, he⟩ |
+        ⟨rfl, a, r', r'', hr, hr', he⟩
+      · exact Or.inl ⟨p ∥ q', (offers_parallel ..).mpr (Or.inr (Or.inl ⟨q', hq, .rfl⟩)),
+          DistLater.trans (DistLater.symm (move _ _)) (DistLater.trans (distLater_par .rfl he) ht)⟩
+      · refine Or.inr (Or.inl ⟨r', hr, ?_⟩)
+        rw [parallel_assoc]
+        exact DistLater.trans (DistLater.symm (move _ _)) (DistLater.trans (distLater_par .rfl he) ht)
+      · refine Or.inr (Or.inr (Or.inl ⟨rfl, a, p ∥ q', r',
+          (offers_parallel ..).mpr (Or.inr (Or.inl ⟨q', hq, .rfl⟩)), hr, ?_⟩))
+        rw [parallel_assoc]
+        exact DistLater.trans (DistLater.symm (move _ _)) (DistLater.trans (distLater_par .rfl he) ht)
+      · refine Or.inr (Or.inr (Or.inr ⟨rfl, a, r', r'', hr, hr', ?_⟩))
+        rw [parallel_assoc]
+        exact DistLater.trans (DistLater.symm (move _ _)) (DistLater.trans (distLater_par .rfl he) ht)
+    · rcases (offers_replication ..).mp hu with
+        ⟨q', hq, he⟩ | ⟨r', hr, he⟩ | ⟨hn, _⟩ | ⟨hn, _⟩
+      · exact Or.inl ⟨p' ∥ q', (offers_parallel ..).mpr (Or.inr (Or.inr ⟨rfl, a, p', q', hp, hq, .rfl⟩)),
+          DistLater.trans (DistLater.symm (move _ _)) (DistLater.trans (distLater_par .rfl he) ht)⟩
+      · refine Or.inr (Or.inr (Or.inl ⟨rfl, a, p' ∥ q, r',
+          (offers_parallel ..).mpr (Or.inl ⟨p', hp, .rfl⟩), hr, ?_⟩))
+        rw [parallel_assoc]
+        exact DistLater.trans (DistLater.symm (move _ _)) (DistLater.trans (distLater_par .rfl he) ht)
+      · cases hn
+      · cases hn
+  · rintro (⟨u, hu, ht⟩ | ⟨r', hr, ht⟩ | ⟨rfl, a, u, r', hu, hr, ht⟩ |
+      ⟨rfl, a, r', r'', hr, hr', ht⟩)
+    · rcases (offers_parallel ..).mp hu with
+        ⟨p', hp, he⟩ | ⟨q', hq, he⟩ | ⟨rfl, a, p', q', hp, hq, he⟩
+      · exact Or.inl ⟨p', hp, DistLater.trans (move _ _) (DistLater.trans (distLater_server he) ht)⟩
+      · exact Or.inr (Or.inl ⟨server(q', r), (offers_replication ..).mpr (Or.inl ⟨q', hq, .rfl⟩),
+          DistLater.trans (move _ _) (DistLater.trans (distLater_server he) ht)⟩)
+      · exact Or.inr (Or.inr ⟨rfl, a, p', server(q', r), hp,
+          (offers_replication ..).mpr (Or.inl ⟨q', hq, .rfl⟩),
+          DistLater.trans (move _ _) (DistLater.trans (distLater_server he) ht)⟩)
+    · refine Or.inr (Or.inl ⟨server(q ∥ r', r),
+        (offers_replication ..).mpr (Or.inr (Or.inl ⟨r', hr, .rfl⟩)), ?_⟩)
+      rw [parallel_assoc] at ht
+      exact DistLater.trans (move _ _) ht
+    · rcases (offers_parallel ..).mp hu with
+        ⟨p', hp, he⟩ | ⟨q', hq, he⟩ | ⟨hn, _⟩
+      · refine Or.inr (Or.inr ⟨rfl, a, p', server(q ∥ r', r), hp,
+          (offers_replication ..).mpr (Or.inr (Or.inl ⟨r', hr, .rfl⟩)), ?_⟩)
+        exact DistLater.trans (move _ _) (by
+          rw [← parallel_assoc]
+          exact DistLater.trans (distLater_server (distLater_par he .rfl)) ht)
+      · refine Or.inr (Or.inl ⟨server(q' ∥ r', r),
+          (offers_replication ..).mpr (Or.inr (Or.inr (Or.inl ⟨rfl, a, q', r', hq, hr, .rfl⟩))), ?_⟩)
+        exact DistLater.trans (move _ _) (by
+          rw [← parallel_assoc]
+          exact DistLater.trans (distLater_server (distLater_par he .rfl)) ht)
+      · cases hn
+    · refine Or.inr (Or.inl ⟨server(q ∥ (r' ∥ r''), r),
+        (offers_replication ..).mpr (Or.inr (Or.inr (Or.inr ⟨rfl, a, r', r'', hr, hr', .rfl⟩))), ?_⟩)
+      rw [parallel_assoc] at ht
+      exact DistLater.trans (move _ _) ht
+
+private theorem parallel_server (p q r : Process) : p ∥ server(q, r) = server(p ∥ q, r) :=
+  internalEq_soundness (PROP := SiProp) _ _ (by iapply parallel_serverI $$ %p %q %r)
+
+-- A copy supplied by the server can also be taken from the ordinary parallel component.
+private theorem server_absorbI [Sbi PROP] :
+    ⊢@{PROP} ∀ (p r : Process), server(p ∥ r, r) ≡ server(p, r) := by
+  refine (entails_imp ?_).trans loeb
+  sbi_unfold
+  intro n ih p r
+  have absorb (x : Process) : DistLater n (server(x ∥ r, r)) (server(x, r)) :=
+    fun m hm => below_of_later (fun hle h x y => (h x y).le hle) ih hm x r
+  have rotate (x y : Process) : (x ∥ r) ∥ y = (x ∥ y) ∥ r := by
+    rw [parallel_assoc x r y, parallel_comm r y, ← parallel_assoc]
+  apply dist_of_offers (replication_complete (p ∥ r) r) (replication_complete p r)
+  intro l t
+  rw [offers_replication, offers_replication]
+  constructor
+  · rintro (⟨u, hu, ht⟩ | ⟨r', hr, ht⟩ | ⟨rfl, a, u, r', hu, hr, ht⟩ |
+      ⟨rfl, a, r', r'', hr, hr', ht⟩)
+    · rcases (offers_parallel ..).mp hu with
+        ⟨p', hp, he⟩ | ⟨r', hr, he⟩ | ⟨rfl, a, p', r', hp, hr, he⟩
+      · exact Or.inl ⟨p', hp, DistLater.trans (DistLater.symm (absorb _))
+          (DistLater.trans (distLater_server he) ht)⟩
+      · exact Or.inr (Or.inl ⟨r', hr, DistLater.trans (distLater_server he) ht⟩)
+      · exact Or.inr (Or.inr (Or.inl ⟨rfl, a, p', r', hp, hr, DistLater.trans (distLater_server he) ht⟩))
+    · rw [rotate] at ht
+      exact Or.inr (Or.inl ⟨r', hr, DistLater.trans (DistLater.symm (absorb _)) ht⟩)
+    · rcases (offers_parallel ..).mp hu with
+        ⟨p', hp, he⟩ | ⟨r'', hr', he⟩ | ⟨hn, _⟩
+      · refine Or.inr (Or.inr (Or.inl ⟨rfl, a, p', r', hp, hr, DistLater.trans
+          (DistLater.symm (absorb _)) ?_⟩))
+        rw [← rotate]
+        exact DistLater.trans (distLater_server (distLater_par he .rfl)) ht
+      · refine Or.inr (Or.inr (Or.inr ⟨rfl, a, r'', r', hr', hr, ?_⟩))
+        rw [← parallel_assoc]
+        exact DistLater.trans (distLater_server (distLater_par he .rfl)) ht
+      · cases hn
+    · rw [rotate] at ht
+      exact Or.inr (Or.inr (Or.inr ⟨rfl, a, r', r'', hr, hr',
+        DistLater.trans (DistLater.symm (absorb _)) ht⟩))
+  · rintro (⟨p', hp, ht⟩ | ⟨r', hr, ht⟩ | ⟨rfl, a, p', r', hp, hr, ht⟩ |
+      ⟨rfl, a, r', r'', hr, hr', ht⟩)
+    · exact Or.inl ⟨p' ∥ r, (offers_parallel ..).mpr (Or.inl ⟨p', hp, .rfl⟩),
+        DistLater.trans (absorb _) ht⟩
+    · exact Or.inl ⟨p ∥ r', (offers_parallel ..).mpr (Or.inr (Or.inl ⟨r', hr, .rfl⟩)), ht⟩
+    · exact Or.inl ⟨p' ∥ r', (offers_parallel ..).mpr (Or.inr (Or.inr
+        ⟨rfl, a, p', r', hp, hr, .rfl⟩)), ht⟩
+    · refine Or.inr (Or.inr (Or.inl ⟨rfl, a, p ∥ r', r'',
+        (offers_parallel ..).mpr (Or.inr (Or.inl ⟨r', hr, .rfl⟩)), hr', ?_⟩))
+      rw [parallel_assoc]
+      exact ht
+
+private theorem server_absorb (p r : Process) : server(p ∥ r, r) = server(p, r) :=
+  internalEq_soundness (PROP := SiProp) _ _ (by iapply server_absorbI $$ %p %r)
+
+/-- Running alongside a replica agrees with the mixed process-server operator. -/
+theorem parallel_replicate (p r : Process) : p ∥ replicate r = parallelReplicate (p, r) := by
+  rw [replicate, parallel_server, server_absorb]
+
+/-- Replication is equal to itself in parallel with a fresh copy. -/
+theorem replicate_unfold (p : Process) : replicate p = replicate p ∥ p := by
+  rw [parallel_comm, parallel_replicate]
+  rfl
+
+private theorem read_choice (p q : Process) :
+    readHead (choice (p, q)) = union (readHead p) (readHead q) := read_fromHead _
+
+private theorem choice_commI [Sbi PROP] (p q : Process) :
+    ⊢@{PROP} choice (p, q) ≡ choice (q, p) := by
+  sbi_unfold
+  intro n
+  apply dist_of_offers (choice_complete p q) (choice_complete q p)
+  intro l t
+  simp only [OffersAt, read_choice, memN_union]
+  exact or_comm
+
+theorem choice_comm (p q : Process) : choice (p, q) = choice (q, p) :=
+  internalEq_soundness (PROP := SiProp) _ _ (choice_commI p q)
+
+private theorem choice_assocI [Sbi PROP] (p q r : Process) :
+    ⊢@{PROP} choice (choice (p, q), r) ≡ choice (p, choice (q, r)) := by
+  sbi_unfold
+  intro n
+  apply dist_of_offers (choice_complete (choice (p, q)) r) (choice_complete p (choice (q, r)))
+  intro l t
+  simp only [OffersAt, read_choice, memN_union]
+  exact or_assoc
+
+theorem choice_assoc (p q r : Process) :
+    choice (choice (p, q), r) = choice (p, choice (q, r)) :=
+  internalEq_soundness (PROP := SiProp) _ _ (choice_assocI p q r)
+
+theorem denote_choice_comm (p q : Term) : denote (.choice p q) = denote (.choice q p) :=
+  choice_comm (denote p) (denote q)
+
+theorem denote_choice_assoc (p q r : Term) :
+    denote (.choice (.choice p q) r) = denote (.choice p (.choice q r)) :=
+  choice_assoc (denote p) (denote q) (denote r)
+
+private theorem denote_complete (p : Term) : fromHead (readHead (denote p)) = denote p := by
+  obtain ⟨s, _, h⟩ := denote_head p
+  rw [h, read_fromHead]
+
+private theorem denote_choice_nilI [Sbi PROP] (p : Term) :
+    ⊢@{PROP} denote (.choice p .nil) ≡ denote p := by
+  sbi_unfold
+  intro n
+  apply dist_of_offers (choice_complete (denote p) inactive) (denote_complete p)
+  intro l t
+  have hnil : readHead inactive = none := read_fromHead (none : Transitions)
+  simp [OffersAt, read_choice, hnil]
+
+theorem denote_choice_nil (p : Term) : denote (.choice p .nil) = denote p :=
+  internalEq_soundness (PROP := SiProp) _ _ (denote_choice_nilI p)
+
+private theorem denote_choice_idemI [Sbi PROP] (p : Term) :
+    ⊢@{PROP} denote (.choice p p) ≡ denote p := by
+  sbi_unfold
+  intro n
+  apply dist_of_offers (choice_complete (denote p) (denote p)) (denote_complete p)
+  intro l t
+  simp [OffersAt, read_choice]
+
+theorem denote_choice_idem (p : Term) : denote (.choice p p) = denote p :=
+  internalEq_soundness (PROP := SiProp) _ _ (denote_choice_idemI p)
+
+end Algebra
+
+section FullAbstraction
+
+private theorem mem_image (hs : Finite s) (f : Target -n> Target) (l : StepLabel) (q : Process) :
+    mem (l, Later.next q) (image s f) ↔
+      ∃ r : Process, mem (l, Later.next r) s ∧ q = (f (Later.next r)).car := by
+  rw [image, hs.mem_bind]
+  simp only [transform, emit, ite_true, mem_single, Prod.mk.injEq]
+  constructor
+  · rintro ⟨⟨k, ⟨r⟩⟩, hr, rfl, he⟩
+    exact ⟨r, hr, congrArg Later.car he⟩
+  · rintro ⟨r, hr, rfl⟩
+    exact ⟨(l, Later.next r), hr, rfl, by cases f (Later.next r); rfl⟩
+
+private theorem mem_syncs (hs : Finite s) (ht : Finite t) (f : TargetMap) (l : StepLabel) (q : Process) :
+    mem (l, Later.next q) (syncs f s t) ↔
+      l = .tau ∧ ∃ a b c, mem (.visible a, Later.next b) s ∧
+        mem (.visible a.op, Later.next c) t ∧ q = (f (Later.next b, Later.next c)).car := by
+  rw [syncs, hs.mem_bind]
+  simp only [syncLeft, ht.mem_bind, syncRight, mem_emit, Prod.mk.injEq]
+  constructor
+  · rintro ⟨⟨k, ⟨b⟩⟩, hb, ⟨j, ⟨c⟩⟩, hc, hsync, rfl, h⟩
+    obtain ⟨a, rfl, rfl⟩ := (canSync_true k j).mp hsync
+    exact ⟨rfl, a, b, c, hb, hc, congrArg Later.car h⟩
+  · rintro ⟨rfl, a, b, c, hb, hc, rfl⟩
+    exact ⟨_, hb, _, hc, (canSync_true _ _).mpr ⟨a, rfl, rfl⟩, rfl, by
+      cases f (Later.next b, Later.next c); rfl⟩
+
+private theorem hasStep_choice (p q : Process) (l : StepLabel) (t : Process) :
+    HasStep (choice (p, q)) l t ↔ HasStep p l t ∨ HasStep q l t := by
+  simp only [hasStep_readHead, read_choice, mem_union]
+
+private theorem hasStep_parallel {p q : Process} (hp : Finite (readHead p))
+    (hq : Finite (readHead q)) (l : StepLabel) (t : Process) :
+    HasStep (p ∥ q) l t ↔
+      (∃ p', HasStep p l p' ∧ t = p' ∥ q) ∨
+      (∃ q', HasStep q l q' ∧ t = p ∥ q') ∨
+      (l = .tau ∧ ∃ a p' q', HasStep p (.visible a) p' ∧
+        HasStep q (.visible a.op) q' ∧ t = p' ∥ q') := by
+  have he := congrArg (fun x => readHead x) (parallel_eq p q)
+  rw [read_fromHead] at he
+  simp only [hasStep_readHead, he, parallelHead, mem_union, mem_image hp, mem_image hq,
+    mem_syncs hp hq]
+  rfl
+
+private theorem hasStep_restrict {p : Process} (hp : Finite (readHead p))
+    (c : chan) (l : StepLabel) (t : Process) :
+    HasStep (restrict c p) l t ↔ l.usesChannel c = false ∧
+      ∃ p', HasStep p l p' ∧ t = restrict c p' := by
+  have he := congrArg (fun x => readHead x) (restrict_eq c p)
+  rw [read_fromHead] at he
+  simp only [hasStep_readHead, he, restrictedHead, hp.mem_bind, transform, mem_emit,
+    Prod.mk.injEq, allowed]
+  constructor
+  · rintro ⟨⟨k, ⟨r⟩⟩, hr, hk, rfl, he⟩
+    exact ⟨by simpa using hk, r, hr, congrArg Later.car he⟩
+  · rintro ⟨h, r, hr, rfl⟩
+    exact ⟨(l, Later.next r), hr, by simpa using h, rfl, rfl⟩
+
+private theorem hasStep_server {p q : Process} (hp : Finite (readHead p))
+    (hq : Finite (readHead q)) (l : StepLabel) (t : Process) :
+    HasStep (server(p, q)) l t ↔
+      (∃ p', HasStep p l p' ∧ t = server(p', q)) ∨
+      (∃ q', HasStep q l q' ∧ t = server(p ∥ q', q)) ∨
+      (l = .tau ∧ ∃ a p' q', HasStep p (.visible a) p' ∧ HasStep q (.visible a.op) q' ∧
+        t = server(p' ∥ q', q)) ∨
+      (l = .tau ∧ ∃ a q' q'', HasStep q (.visible a) q' ∧ HasStep q (.visible a.op) q'' ∧
+        t = server(p ∥ (q' ∥ q''), q)) := by
+  have he := congrArg (fun x => readHead x) (parallelReplicate_eq p q)
+  rw [read_fromHead] at he
+  simp only [hasStep_readHead, he, replicationHead, mem_union, mem_image hp, mem_image hq,
+    mem_syncs hp hq, mem_syncs hq hq]
+  rfl
+
+/-- Every operational step is a semantic transition with the denotation of its target. -/
+theorem denote_preserves_step (h : Step p l q) : HasStep (denote p) l (denote q) := by
+  induction h with
+  | act => exact (hasStep_actionPrefix ..).mpr ⟨rfl, rfl⟩
+  | silent => exact (hasStep_actionPrefix ..).mpr ⟨rfl, rfl⟩
+  | choiceLeft _ ih => exact (hasStep_choice ..).mpr (Or.inl ih)
+  | choiceRight _ ih => exact (hasStep_choice ..).mpr (Or.inr ih)
+  | parallelLeft _ ih =>
+    exact (hasStep_parallel (denote_finite _) (denote_finite _) ..).mpr (Or.inl ⟨_, ih, rfl⟩)
+  | parallelRight _ ih =>
+    exact (hasStep_parallel (denote_finite _) (denote_finite _) ..).mpr (Or.inr (Or.inl ⟨_, ih, rfl⟩))
+  | synchronize _ _ ih ih' =>
+    exact (hasStep_parallel (denote_finite _) (denote_finite _) ..).mpr
+      (Or.inr (Or.inr ⟨rfl, _, _, _, ih, ih', rfl⟩))
+  | restrict _ h ih => exact (hasStep_restrict (denote_finite _) ..).mpr ⟨h, _, ih, rfl⟩
+  | replicate h ih =>
+    rename_i p l q
+    change HasStep (denote p ∥ replicate (denote p)) l (denote q) at ih
+    change HasStep (replicate (denote p)) l (denote q)
+    rwa [parallel_replicate, ← replicate] at ih
+
+/-- Each semantic transition of a CCS denotation comes from a CCS derivation. -/
+theorem denote_reflects_step (p : Term) (h : HasStep (denote p) l t) :
+    ∃ q, Step p l q ∧ t = denote q := by
+  induction p generalizing l t with
+  | nil => exact (noStep_inactive l t h).elim
+  | tau p _ =>
+    obtain ⟨rfl, rfl⟩ := (hasStep_actionPrefix ..).mp h
+    exact ⟨p, .silent, rfl⟩
+  | actThen a p _ =>
+    obtain ⟨rfl, rfl⟩ := (hasStep_actionPrefix ..).mp h
+    exact ⟨p, .act, rfl⟩
+  | choice p q ihp ihq =>
+    rcases (hasStep_choice (denote p) (denote q) ..).mp h with hp | hq
+    · obtain ⟨p', hp', rfl⟩ := ihp hp
+      exact ⟨p', .choiceLeft hp', rfl⟩
+    · obtain ⟨q', hq', rfl⟩ := ihq hq
+      exact ⟨q', .choiceRight hq', rfl⟩
+  | parallel p q ihp ihq =>
+    rcases (hasStep_parallel (denote_finite p) (denote_finite q) ..).mp h with
+      ⟨u, hp, rfl⟩ | ⟨v, hq, rfl⟩ | ⟨rfl, a, u, v, hp, hq, rfl⟩
+    · obtain ⟨p', hp', rfl⟩ := ihp hp
+      exact ⟨_, .parallelLeft hp', rfl⟩
+    · obtain ⟨q', hq', rfl⟩ := ihq hq
+      exact ⟨_, .parallelRight hq', rfl⟩
+    · obtain ⟨p', hp', rfl⟩ := ihp hp
+      obtain ⟨q', hq', rfl⟩ := ihq hq
+      exact ⟨_, .synchronize hp' hq', rfl⟩
+  | restrict c p ih =>
+    obtain ⟨hc, r, hr, rfl⟩ := (hasStep_restrict (denote_finite p) ..).mp h
+    obtain ⟨q, hq, rfl⟩ := ih hr
+    exact ⟨_, .restrict hq hc, rfl⟩
+  | replicate p ih =>
+    rcases (hasStep_server (denote_finite p) (denote_finite p) ..).mp h with
+      ⟨u, hp, rfl⟩ | ⟨u, hp, rfl⟩ | ⟨rfl, a, u, v, hp, hq, rfl⟩ |
+      ⟨rfl, a, u, v, hp, hq, rfl⟩
+    · obtain ⟨p', hp', rfl⟩ := ih hp
+      exact ⟨_, .replicate (.parallelLeft hp'), (parallel_replicate ..).symm⟩
+    · obtain ⟨p', hp', rfl⟩ := ih hp
+      refine ⟨_, .replicate (.parallelRight (.replicate (.parallelLeft hp'))), ?_⟩
+      simp only [denote, ← parallel_replicate, parallel_assoc]
+    · obtain ⟨p', hp', rfl⟩ := ih hp
+      obtain ⟨q', hq', rfl⟩ := ih hq
+      refine ⟨_, .replicate (.synchronize hp' (.replicate (.parallelLeft hq'))), ?_⟩
+      simp only [denote, ← parallel_replicate, parallel_assoc]
+    · obtain ⟨p', hp', rfl⟩ := ih hp
+      obtain ⟨q', hq', rfl⟩ := ih hq
+      refine ⟨_, .replicate (.parallelRight (.replicate (.synchronize hp'
+        (.replicate (.parallelLeft hq'))))), ?_⟩
+      simp only [denote, ← parallel_replicate, parallel_assoc]
+
+theorem denote_step_iff (p : Term) (l : StepLabel) (r : Process) :
+    HasStep (denote p) l r ↔ ∃ q, Step p l q ∧ r = denote q :=
+  ⟨denote_reflects_step p, fun ⟨_, h, hr⟩ => hr ▸ denote_preserves_step h⟩
+
+private theorem match_offer {R : Term → Term → Prop}
+    (hR : StrongSimulation R) (hpq : R p q)
+    (ih : ∀ p' q', R p' q' → DistLater n (denote p') (denote q'))
+    (h : OffersAt n (denote p) l r) : OffersAt n (denote q) l r := by
+  obtain ⟨⟨k, ⟨s⟩⟩, hs, hrs⟩ := ((denote_finite p).memN_iff ..).mp h
+  have hl : l = k := OFE.Discrete.discrete (dist_fst hrs)
+  subst k
+  obtain ⟨p', hp', rfl⟩ := denote_reflects_step p ((hasStep_readHead ..).mpr hs)
+  obtain ⟨q', hq', hrel⟩ := hR hpq hp'
+  have ht := (hasStep_readHead ..).mp (denote_preserves_step hq') n
+  exact (memN_congr (dist_prod_ext .rfl
+    (DistLater.trans (dist_snd hrs) (ih p' q' hrel))) .rfl).mpr ht
+
+/-- Löb induction on the matching continuations of related CCS terms. -/
+theorem denote_eq_of_bisimulationI [Sbi PROP] (R : Term → Term → Prop)
+    (hR : StrongBisimulation R) :
+    ⊢@{PROP} ∀ (p q : Term), ⌜R p q⌝ → denote p ≡ denote q := by
+  refine (entails_imp ?_).trans loeb
+  sbi_unfold
+  intro n ih p q hpq
+  have hnext (p' q' : Term) (h : R p' q') : DistLater n (denote p') (denote q') :=
+    fun k hk => below_of_later (fun hle h p q j hj hrel => h p q j (Nat.le_trans hj hle) hrel)
+      ih hk p' q' k (Nat.le_refl k) h
+  apply dist_of_offers (denote_complete p) (denote_complete q)
+  intro l t
+  exact ⟨match_offer hR.1 hpq hnext,
+    match_offer hR.2 hpq (fun q' p' h => DistLater.symm (hnext p' q' h))⟩
+
+theorem denote_eq_of_strongBisimilar {p q : Term} (h : StrongBisimilar p q) : denote p = denote q := by
+  obtain ⟨R, hR, hpq⟩ := h
+  apply internalEq_soundness (PROP := SiProp)
+  iapply denote_eq_of_bisimulationI R hR $$ %p %q %hpq
+
+/-- Equality in the process COFE is fully abstract for operational strong bisimilarity. -/
+theorem denote_eq_iff_strongBisimilar (p q : Term) :
+    denote p = denote q ↔ StrongBisimilar p q := by
+  refine ⟨fun h => ⟨fun p q => denote p = denote q, ⟨?_, ?_⟩, h⟩, denote_eq_of_strongBisimilar⟩
+  · intro p q hpq l p' hp'
+    have h := denote_preserves_step hp'
+    rw [hpq] at h
+    obtain ⟨q', hq', he⟩ := denote_reflects_step q h
+    exact ⟨q', hq', he⟩
+  · intro p q hqp l p' hp'
+    have h := denote_preserves_step hp'
+    rw [← hqp] at h
+    obtain ⟨q', hq', he⟩ := denote_reflects_step q h
+    exact ⟨q', hq', he.symm⟩
+
+/-- The internal bisimulation on processes agrees with the operational one at validity. -/
+theorem denote_bisimilar_iff [Sbi PROP] [BILaterContractive PROP] (p q : Term) :
+    (⊢@{PROP} bisimilar unfold unfold (denote p) (denote q)) ↔ StrongBisimilar p q := by
+  constructor
+  · intro h
+    exact (denote_eq_iff_strongBisimilar p q).mp
+      (internalEq_soundness (PROP := PROP) _ _ (h.trans (proc_bisimilar_equal _ _).mp))
+  · intro h
+    exact (internalEq.of_equiv (denote_eq_of_strongBisimilar h)).trans
+      (proc_bisimilar_equal _ _).mpr
+
+/-- Parallel composition with the inactive CCS term is a right unit on CCS denotations. -/
+theorem denote_parallel_nil (p : Term) : denote (.parallel p .nil) = denote p := by
+  apply denote_eq_of_strongBisimilar
+  refine ⟨fun s t => s = .parallel t .nil, ⟨?_, ?_⟩, rfl⟩
+  · rintro _ q rfl l s hs
+    cases hs with
+    | parallelLeft h => exact ⟨_, h, rfl⟩
+    | parallelRight h => cases h
+    | synchronize _ h => cases h
+  · rintro p _ rfl l p' hp'
+    exact ⟨_, .parallelLeft hp', rfl⟩
+
+/-- In the reference example restriction leaves exactly the synchronization and the
+send on the other channel. -/
+theorem denote_ex_step (p q : Term) (l : StepLabel) (r : Process) :
+    HasStep (denote (ex p q)) l r ↔
+      (l = .tau ∧ r = denote (.restrict "a" (.parallel p q))) ∨
+      (l = .visible (.Send "b") ∧
+        r = denote (.restrict "a" (.parallel .nil (.actThen (.Rcv "a") q)))) := by
+  rw [denote_step_iff]
+  constructor
+  · rintro ⟨s, hs, rfl⟩
+    rcases ex_step p q s l hs with ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩
+    · exact Or.inl ⟨rfl, rfl⟩
+    · exact Or.inr ⟨rfl, rfl⟩
+  · rintro (⟨rfl, rfl⟩ | ⟨rfl, rfl⟩)
+    · exact ⟨_, ex_tau p q, rfl⟩
+    · exact ⟨_, ex_send p q, rfl⟩
+
+theorem denote_ex_correspondence (p q : Term) (l : StepLabel) (r : Process) :
+    HasStep (denote (ex p q)) l r ↔ ∃ t, Step (ex p q) l t ∧ r = denote t :=
+  denote_step_iff (ex p q) l r
+
+/-- Two fresh copies can synchronize even when the process accompanying the server is inactive. -/
+theorem parallelReplicate_fresh_sync (c : chan) :
+    let server := choice (actionPrefix (.visible (.Send c)) inactive,
+      actionPrefix (.visible (.Rcv c)) inactive)
+    HasStep (parallelReplicate (inactive, server)) .tau (parallelReplicate (inactive, server)) := by
+  let q := choice (actionPrefix (.visible (.Send c)) inactive,
+    actionPrefix (.visible (.Rcv c)) inactive)
+  have he : readHead inactive = none := read_fromHead (none : Transitions)
+  have hq : Finite (readHead q) := by
+    simp only [q, read_choice, actionPrefix, read_fromHead]
+    exact .union (.singleton _) (.singleton _)
+  have hp : Finite (readHead inactive) := he ▸ .empty
+  have par_nil : inactive ∥ inactive = inactive := by
+    simp [parallel_eq inactive inactive, he, parallelHead, image, syncs, union, fromHead]
+  change HasStep (server(inactive, q)) .tau (server(inactive, q))
+  apply (hasStep_server hp hq ..).mpr
+  refine Or.inr (Or.inr (Or.inr ⟨rfl, .Send c, inactive, inactive, ?_, ?_, ?_⟩))
+  · exact (hasStep_choice ..).mpr (Or.inl ((hasStep_actionPrefix ..).mpr ⟨rfl, rfl⟩))
+  · exact (hasStep_choice ..).mpr (Or.inr ((hasStep_actionPrefix ..).mpr ⟨rfl, rfl⟩))
+  · simp only [par_nil]
+
+end FullAbstraction
+
+
+end GCCS
 
 section WeakestPre
 
