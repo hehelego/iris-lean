@@ -2464,7 +2464,7 @@ noncomputable def wait (a : Label) : Nat → Value → Proc Value Label
 variable {GF : BundledGFunctors}
 local bi (IProp GF)
 
-/- TODO:: record the transition labels prefix and test it after transition -/
+/- Trace-aware partial safety is developed in Iris.Examples.ProcessTraces. -/
 
 /-- The guarded functional defining the weakest precondition.  A value satisfies the
 postcondition, and every possible step must satisfy the precondition of its target. -/
@@ -2490,7 +2490,8 @@ instance wpa_pre_contractive (P : Value → IProp GF) :
       refine wand_ne.ne .rfl ?_
       exact Contractive.distLater_dist (fun m hm => H m hm q.car)
 
-/-- The weakest precondition: if a run of `p` ends in a value `v`, then `P v` holds. -/
+/-- Demonic weakest precondition for partial safety. Every run that returns a
+value `v` satisfies `P v`. Divergence is allowed. -/
 noncomputable def wpa (p : Proc Value Label) (P : Value → IProp GF) : IProp GF :=
   fixpoint (wpa_pre P) p
 
@@ -2568,7 +2569,7 @@ theorem wpa_step_elim {p : Proc Value Label} {a : Label} {q : Proc Value Label}
   dsimp only
   iexact H
 
-/-- A looping process satisfies every safety precondition: it never terminates. -/
+/-- A looping process satisfies demonic partial safety for any return postcondition. -/
 theorem wpa_loop (a : Label) (P : Value → IProp GF) :
     ⊢ wpa (loop a) P := by
   iloeb as IH
@@ -2620,7 +2621,8 @@ instance wpe_pre_contractive (P : Value → IProp GF) :
       exact Contractive.distLater_dist
         (fun m hm => H m hm q.car)
 
-/-- Existential weakest precondition: some run of `p` terminates in a value satisfying `P`. -/
+/-- Existential weakest precondition for partial safety. A selected run satisfies `P`
+if it returns. A selected run may diverge. -/
 noncomputable def wpe (p : Proc Value Label) (P : Value → IProp GF) : IProp GF :=
   fixpoint (wpe_pre P) p
 
@@ -2804,7 +2806,7 @@ theorem wpe_branch_intro_right (a : Label) (p q : Proc Value Label) (P : Value �
   · dsimp only
     iexact H
 
-/-- Any terminating run of a branch goes through one of the two alternatives. -/
+/-- An angelic run of a binary branch selects one of its two alternatives. -/
 theorem wpe_branch_elim (a : Label) (p q : Proc Value Label) (P : Value → IProp GF) :
     wpe (choose a p q) P ⊢ (▷ wpe p P) ∨ (▷ wpe q P) := by
   unfold choose
@@ -2830,39 +2832,11 @@ theorem wpe_branch_elim (a : Label) (p q : Proc Value Label) (P : Value → IPro
 
 end WeakestPre
 
-/- Note: we do not prove a loop rule for `wpe`.  A looping process has no terminating
-run, so `wpe loop P` should not be provable.  Both `wpa` and `wpe` use the Banach fixed
-point above; a true least-fixpoint treatment of liveness would use `bi_least_fixpoint`
-instead. -/
-
 end Iris.Examples.FirstOrderProcesses
 
 /- TODO:
-  new WP and program logics.
-
-  1. WP accumulate the transition labels observed so far.
-  2. WP should be paramterized by 2 predicate:
-      one safe trace predicate.
-      In trans step, [PSafe (new-label : old-trace)] must be given
-      one value predicate.
-      In halt step, [PVal v] must be given.
-  3. Derive some resource algebra for recording the trace as a logical/ghost state
-  4. Make two variants. forall/exists quantification
-  5. Make local/partial view (trace suffix) of the global state (entire trace)
-  6. For the finite memory class of PSafe predicates, that is, those
-     Safe tr <==> Safe tr[-k:] for some k : Nat
-     Derive some useful proof rules.
-
-  7. Do some useful examples.
-
-  A transition system with 4 states.
-
-  s -a> {0,1,2}
-  0 -b> {s}
-  1 -b> {0}
-  2 -b> {1}
-
-  Show the safety property: start at s, we will never observe the substring bbbb.
+  For finite-memory trace monitors, derive proof rules using only the k most
+  recent labels when safety of a trace is equivalent to safety of that window.
 
   Some other examples form classical model checking books.
   See how much regular and LTL safety properties we can express
