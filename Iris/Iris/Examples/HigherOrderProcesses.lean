@@ -692,6 +692,38 @@ instance bisimilar.pre.contractive : Contractive (bisimilar.pre g1 g2 (PROP := P
 
 def bisimilar : X -n> X -n> PROP := fixpoint (bisimilar.pre g1 g2)
 
+set_option synthInstance.maxSize 256 in
+instance bisimilar.pre.plain {R : X -n> X -n> PROP} [∀ x y, Plain (R x y)] (x : X) (y : X) :
+    Plain (bisimilar.pre g1 g2 R x y) := by
+  unfold bisimilar.pre
+  infer_instance
+
+instance bisimilar.pre.absorbing {R : X -n> X -n> PROP} [∀ x y, Absorbing (R x y)]
+    (x : X) (y : X) : Absorbing (bisimilar.pre g1 g2 R x y) := by
+  unfold bisimilar.pre
+  infer_instance
+
+omit [Inhabited Label] in
+private theorem bisimilar_plain_absorbing :
+    ∀ (x : X) (y : X), Plain (bisimilar g1 g2 x y : PROP) ∧
+      Absorbing (bisimilar g1 g2 x y : PROP) := by
+  apply FirstOrderProcesses.fixpoint_relation_plain_absorbing (bisimilar.pre g1 g2)
+  intro R hPlain hAbsorbing x y
+  letI := hPlain
+  letI := hAbsorbing
+  exact ⟨inferInstance, inferInstance⟩
+
+instance bisimilar_plain (x : X) (y : X) : Plain (bisimilar g1 g2 x y : PROP) :=
+  (bisimilar_plain_absorbing g1 g2 x y).1
+
+instance bisimilar_absorbing (x : X) (y : X) : Absorbing (bisimilar g1 g2 x y : PROP) :=
+  (bisimilar_plain_absorbing g1 g2 x y).2
+
+omit [Inhabited Label] in
+theorem bisimilar_plainly (x : X) (y : X) :
+    ■ (bisimilar g1 g2 x y) ⊣⊢@{PROP} bisimilar g1 g2 x y :=
+  plain_plainly
+
 omit [Inhabited Label] in
 theorem bisimilar_unfold (x y : X) :
   bisimilar g1 g2 x y ⊣⊢@{PROP} bisimilar.pre g1 g2 (bisimilar g1 g2) x y := by
@@ -932,6 +964,18 @@ theorem proc_bisimilar_equal (p q : Proc Value Label) :
   · iintro H
     iapply proc_equal_to_bisimilar $$ H
 
+
+/-- Affineness of self-bisimilarity on the process domain is equivalent to BI affineness. -/
+theorem proc_bisimilar_self_affine_iff (p : Proc Value Label) :
+    Affine (bisimilar unfold unfold p p : PROP) ↔ BIAffine PROP := by
+  constructor
+  · intro h
+    have hrefl : ⊢@{PROP} bisimilar unfold unfold p p :=
+      internalEq.refl.trans (proc_bisimilar_equal p p).mpr
+    exact biaffine_iff_true_emp.mpr
+      ((sep_intro_emp_valid_right .rfl hrefl).trans (Absorbing.absorbing.trans h.affine))
+  · intro h
+    exact inferInstance
 
 end ApplicativeBisimulation
 

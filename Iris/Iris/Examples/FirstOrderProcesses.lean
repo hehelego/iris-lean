@@ -458,6 +458,24 @@ end InternalHaltTrans
    On the foundations of final coalgebra semantics: non-well-founded sets, partial orders, metric spaces.
    Daniele Turi and Jan Rutten. MSCS'98.
 -/
+/-- The bundled-relation version of the plain and absorbing Banach fixed-point rule. -/
+theorem fixpoint_relation_plain_absorbing {A B : Type _} [OFE A] [OFE B] [Sbi PROP]
+    (F : (A -n> B -n> PROP) → A -n> B -n> PROP) [Contractive F]
+    (preserves : ∀ R, (∀ x y, Plain (R x y)) → (∀ x y, Absorbing (R x y)) →
+      ∀ x y, Plain (F R x y) ∧ Absorbing (F R x y)) :
+    ∀ x y, Plain (fixpoint F x y) ∧ Absorbing (fixpoint F x y) := by
+  let base : A -n> B -n> PROP := Hom.const (Hom.const iprop(True))
+  refine F.toContractiveHom.fixpoint_ind
+    (fun R => ∀ x y, Plain (R x y) ∧ Absorbing (R x y))
+    (fun _ _ h hR => h ▸ hR) base ?_
+    (fun R hR => preserves R (fun x y => (hR x y).1) (fun x y => (hR x y).2)) ?_
+  · intro x y
+    change Plain (iprop(True) : PROP) ∧ Absorbing (iprop(True) : PROP)
+    exact ⟨inferInstance, inferInstance⟩
+  · refine LimitPreserving.forall _ fun x => LimitPreserving.forall _ fun y => ?_
+    letI : NonExpansive (fun R : A -n> B -n> PROP => R x y) := ⟨fun _ _ _ h => h x y⟩
+    exact LimitPreserving.and (limitPreserving_plain _) (limitPreserving_absorbing _)
+
 section bisim
 
 variable {X : Type} [COFE X]
@@ -753,6 +771,38 @@ instance bisimilar.pre.contractive : Contractive (bisimilar.pre g1 g2 (PROP := P
       exact Contractive.distLater_dist (fun m hm => hr m hm _ _)
 
 def bisimilar : X -n> Y -n> PROP := fixpoint (bisimilar.pre g1 g2)
+
+set_option synthInstance.maxSize 256 in
+instance bisimilar.pre.plain {R : X -n> Y -n> PROP} [∀ x y, Plain (R x y)] (x : X) (y : Y) :
+    Plain (bisimilar.pre g1 g2 R x y) := by
+  unfold bisimilar.pre
+  infer_instance
+
+instance bisimilar.pre.absorbing {R : X -n> Y -n> PROP} [∀ x y, Absorbing (R x y)]
+    (x : X) (y : Y) : Absorbing (bisimilar.pre g1 g2 R x y) := by
+  unfold bisimilar.pre
+  infer_instance
+
+omit [Inhabited Label] in
+private theorem bisimilar_plain_absorbing :
+    ∀ (x : X) (y : Y), Plain (bisimilar g1 g2 x y : PROP) ∧
+      Absorbing (bisimilar g1 g2 x y : PROP) := by
+  apply fixpoint_relation_plain_absorbing (bisimilar.pre g1 g2)
+  intro R hPlain hAbsorbing x y
+  letI := hPlain
+  letI := hAbsorbing
+  exact ⟨inferInstance, inferInstance⟩
+
+instance bisimilar_plain (x : X) (y : Y) : Plain (bisimilar g1 g2 x y : PROP) :=
+  (bisimilar_plain_absorbing g1 g2 x y).1
+
+instance bisimilar_absorbing (x : X) (y : Y) : Absorbing (bisimilar g1 g2 x y : PROP) :=
+  (bisimilar_plain_absorbing g1 g2 x y).2
+
+omit [Inhabited Label] in
+theorem bisimilar_plainly (x : X) (y : Y) :
+    ■ (bisimilar g1 g2 x y) ⊣⊢@{PROP} bisimilar g1 g2 x y :=
+  plain_plainly
 
 omit [Inhabited Label] in
 theorem bisimilar_unfold (x : X) (y : Y) :
@@ -1121,6 +1171,18 @@ theorem endo_bisimilar_refl :
   iintro %x
   iapply final_equal_bisimilar
   exact internalEq.refl
+
+/-- Affineness of a reflexive bisimilarity assertion forces the ambient BI to be affine. -/
+theorem bisimilar_self_affine_iff (x : X) :
+    Affine (bisimilar g1 g1 x x : PROP) ↔ BIAffine PROP := by
+  constructor
+  · intro h
+    have hrefl : ⊢@{PROP} bisimilar g1 g1 x x :=
+      (endo_bisimilar_refl (PROP := PROP) g1).trans (forall_elim x)
+    exact biaffine_iff_true_emp.mpr
+      ((sep_intro_emp_valid_right .rfl hrefl).trans (Absorbing.absorbing.trans h.affine))
+  · intro h
+    exact inferInstance
 
 theorem endo_bisimilar_symm :
   ⊢@{PROP} ∀ x y, endo_bisismilar g1 x y -∗ endo_bisismilar g1 y x := by
