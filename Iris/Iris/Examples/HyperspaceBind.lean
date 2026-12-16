@@ -1,4 +1,4 @@
-/- Hyperspace operations with an empty head, for labeled process semantics. -/
+/- Hyperspace manadic bind. -/
 module
 
 public import Iris.Examples.HyperspaceMembership
@@ -95,16 +95,6 @@ theorem union_dist {s s' t t' : Head A} (hs : s ≡{n}≡ s') (ht : t ≡{n}≡ 
   dist_iff_memN.mpr fun a => by
     simp only [memN_union, dist_iff_memN.mp hs a, dist_iff_memN.mp ht a]
 
-private noncomputable def approxBind (f : A -n> Head B) : List A → Head B
-  | [] => none
-  | a :: xs => union (f a) (approxBind f xs)
-
-private theorem memN_approxBind (f : A -n> Head B) (xs : List A) (b : B) (n : Nat) :
-    memN b (approxBind f xs) n ↔ ∃ a ∈ xs, memN b (f a) n := by
-  induction xs with
-  | nil => simp [approxBind]
-  | cons a xs ih => simp [approxBind, ih, List.mem_cons, or_and_right, exists_or]
-
 private noncomputable def rep (s : Agree A) : Agree.Raw A :=
   Classical.choose (Quotient.exists_rep s)
 
@@ -129,36 +119,205 @@ private theorem memN_at (s : Hyperspace A) (a : A) (m n : Nat) (hmn : m ≤ n) :
     obtain ⟨b, hb, hxb⟩ := Agree.exists_mem_of_dist he.symm (Agree.mem_mk.mpr hx)
     exact ⟨b, hb, hax.trans hxb⟩
 
-private theorem memN_approx (f : A -n> Head B) (s : Hyperspace A)
+end Iris.Examples.HyperspaceBind
+
+namespace Iris.Hyperspace
+
+open OFE COFE Examples.HyperspaceBind
+
+variable {A B C : Type _} [OFE A] [OFE B] [OFE C]
+
+private theorem dist_iff_memAt {s t : Hyperspace A} :
+    s ≡{n}≡ t ↔ ∀ a, mem a s n ↔ mem a t n :=
+  ⟨fun h a => (Examples.HyperspaceMembership.internalMem_ne2.ne (.rfl : a ≡{n}≡ a) h)
+      (Nat.le_refl n),
+    fun h => Examples.HyperspaceMembership.Hyperspace.dist_iff_mem2.mpr
+      ⟨fun a ha => ⟨a, (h a).mp ha, .rfl⟩, fun a ha => ⟨a, (h a).mpr ha, .rfl⟩⟩⟩
+
+private def unionImages (f : A -n> Hyperspace B) (seed : Hyperspace B) :
+    List A → Hyperspace B
+  | [] => seed
+  | a :: xs => f a ∪ unionImages f seed xs
+
+private theorem mem_unionImages (f : A -n> Hyperspace B) (seed : Hyperspace B)
+    (xs : List A) (b : B) (n : Nat) :
+    mem b (unionImages f seed xs) n ↔ mem b seed n ∨ ∃ a ∈ xs, mem b (f a) n := by
+  induction xs with
+  | nil => simp [unionImages]
+  | cons a xs ih =>
+    simp only [unionImages, mem_union_iff, ih, List.mem_cons, or_and_right, exists_or,
+      exists_eq_left]
+    exact ⟨fun h => h.elim (fun h => .inr (.inl h))
+      (fun h => h.elim .inl (fun h => .inr (.inr h))),
+      fun h => h.elim (fun h => .inr (.inl h)) (fun h => h.elim .inl (fun h => .inr (.inr h)))⟩
+
+private def bindApprox (f : A -n> Hyperspace B) (r : Agree.Raw A) : Hyperspace B :=
+  match h : r.car with
+  | [] => False.elim (r.not_nil h)
+  | a :: xs => unionImages f (f a) xs
+
+private theorem mem_bindApprox (f : A -n> Hyperspace B) (r : Agree.Raw A) (b : B) (n : Nat) :
+    mem b (bindApprox f r) n ↔ ∃ a ∈ r.car, mem b (f a) n := by
+  obtain ⟨car, hne⟩ := r
+  obtain ⟨a, xs, rfl⟩ := List.exists_cons_of_ne_nil hne
+  simp [bindApprox, mem_unionImages, List.mem_cons, or_and_right, exists_or]
+
+private theorem mem_bindStage (s : Hyperspace A) (f : A -n> Hyperspace B)
     (b : B) (hmn : m ≤ n) :
-    memN b (approxBind f (rep (s.out n)).car) m ↔
-      ∃ a, Hyperspace.mem a s m ∧ memN b (f a) m := by
-  rw [memN_approxBind]
+    mem b (bindApprox f (rep (s.out n))) m ↔ ∃ a, mem a s m ∧ mem b (f a) m := by
+  rw [mem_bindApprox]
   constructor
   · rintro ⟨a, ha, hb⟩
     exact ⟨a, (memN_at s a m n hmn).mpr ⟨a, ha, .rfl⟩, hb⟩
   · rintro ⟨a, ha, hb⟩
     obtain ⟨x, hx, hax⟩ := (memN_at s a m n hmn).mp ha
-    exact ⟨x, hx, (memN_congr .rfl (f.ne.ne hax)).mp hb⟩
+    exact ⟨x, hx, (dist_iff_memAt.mp (f.ne.ne hax) b).mp hb⟩
 
-private noncomputable def bindChain (s : Hyperspace A) (f : A -n> Head B) : Chain (Head B) where
-  chain n := approxBind f (rep (s.out n)).car
-  cauchy {m _n} hmn := dist_iff_memN.mpr fun b =>
-    (memN_approx f s b hmn).trans (memN_approx f s b (Nat.le_refl m)).symm
+private noncomputable def bindChain (s : Hyperspace A) (f : A -n> Hyperspace B) :
+    Chain (Hyperspace B) where
+  chain n := bindApprox f (rep (s.out n))
+  cauchy hmn := dist_iff_memAt.mpr fun b =>
+    (mem_bindStage s f b hmn).trans (mem_bindStage s f b (Nat.le_refl _)).symm
 
-/-- Kleisli extension for possibly empty heads and non-expansive functions. -/
+/-- Kleisli extension for nonempty hyperspaces and non-expansive functions. -/
+@[no_expose] noncomputable def bind (s : Hyperspace A) (f : A -n> Hyperspace B) : Hyperspace B :=
+  compl (bindChain s f)
+
+@[simp] theorem mem_bind (s : Hyperspace A) (f : A -n> Hyperspace B) (b : B) (n : Nat) :
+    mem b (bind s f) n ↔ ∃ a, mem a s n ∧ mem b (f a) n :=
+  (dist_iff_memAt.mp (conv_compl (c := bindChain s f)) b).trans
+    (mem_bindStage s f b (Nat.le_refl n))
+
+theorem bind_dist {s t : Hyperspace A} {f g : A -n> Hyperspace B}
+    (hs : s ≡{n}≡ t) (hf : ∀ a, f a ≡{n}≡ g a) : bind s f ≡{n}≡ bind t g :=
+  dist_iff_memAt.mpr fun b => by
+    simp only [mem_bind, dist_iff_memAt.mp hs, dist_iff_memAt.mp (hf _)]
+
+/-- The hyperspace monad unit as a non-expansive map. -/
+def singletonHom : A -n> Hyperspace A := ⟨singleton, inferInstance⟩
+
+noncomputable def bindHom (f : A -n> Hyperspace B) : Hyperspace A -n> Hyperspace B :=
+  ⟨fun s => bind s f, ⟨fun {_ _ _} h => bind_dist h (fun _ => .rfl)⟩⟩
+
+/-- Left identity for hyperspace bind. -/
+@[simp] theorem bind_singleton (a : A) (f : A -n> Hyperspace B) :
+    bind (singleton a) f = f a := by
+  apply eq_dist_2
+  intro n
+  apply dist_iff_memAt.mpr
+  intro b
+  simp only [mem_bind, singleton_mk, mem_mk, Chain.const_apply, mem_toAgree, exists_eq_left]
+  exact ⟨fun ⟨x, hx, hb⟩ => (dist_iff_memAt.mp (f.ne.ne hx) b).mp hb,
+    fun hb => ⟨a, .rfl, hb⟩⟩
+
+/-- Right identity for hyperspace bind. Binding with the unit returns the original hyperspace. -/
+@[simp] theorem bind_singletonHom (s : Hyperspace A) : bind s singletonHom = s := by
+  apply eq_dist_2
+  intro n
+  apply dist_iff_memAt.mpr
+  intro b
+  simp only [mem_bind, singletonHom, singleton_mk, mem_mk, Chain.const_apply,
+    mem_toAgree, exists_eq_left]
+  exact ⟨fun ⟨a, ha, hba⟩ =>
+    (Examples.HyperspaceMembership.internalMem_ne2.ne hba (.rfl : s ≡{n}≡ s)
+      (Nat.le_refl n)).mpr ha, fun hb => ⟨b, hb, .rfl⟩⟩
+
+/-- Associativity of hyperspace bind. -/
+theorem bind_assoc (s : Hyperspace A) (f : A -n> Hyperspace B) (g : B -n> Hyperspace C) :
+    bind (bind s f) g = bind s ((bindHom g).comp f) := by
+  apply eq_dist_2
+  intro n
+  apply dist_iff_memAt.mpr
+  intro c
+  simp only [mem_bind, Hom.comp_apply, bindHom]
+  exact ⟨fun ⟨b, ⟨a, ha, hb⟩, hc⟩ => ⟨a, ha, b, hb, hc⟩,
+    fun ⟨a, ha, b, hb, hc⟩ => ⟨b, ⟨a, ha, hb⟩, hc⟩⟩
+
+theorem bind_union (s t : Hyperspace A) (f : A -n> Hyperspace B) :
+    bind (s ∪ t) f = bind s f ∪ bind t f := by
+  apply eq_dist_2
+  intro n
+  apply dist_iff_memAt.mpr
+  intro b
+  simp [or_and_right, exists_or]
+
+end Iris.Hyperspace
+
+namespace Iris.Examples.HyperspaceBind
+
+open Iris OFE COFE HyperspaceMembership
+
+variable {A B C : Type _} [OFE A] [OFE B] [OFE C]
+
+private def projectList : List (Option B) → Head B
+  | [] => none
+  | none :: xs => projectList xs
+  | some b :: xs => union (single b) (projectList xs)
+
+private theorem memN_projectList (xs : List (Option B)) (b : B) (n : Nat) :
+    memN b (projectList xs) n ↔ ∃ a ∈ xs, some b ≡{n}≡ a := by
+  induction xs with
+  | nil => simp [projectList]
+  | cons a xs ih =>
+    cases a <;> simp [projectList, ih, List.mem_cons, or_and_right, exists_or]
+
+private theorem memN_projectStage (s : Hyperspace (Option B)) (b : B) (hmn : m ≤ n) :
+    memN b (projectList (rep (s.out n)).car) m ↔ Hyperspace.mem (some b) s m := by
+  rw [memN_projectList, memN_at s (some b) m n hmn]
+
+private noncomputable def projectChain (s : Hyperspace (Option B)) : Chain (Head B) where
+  chain n := projectList (rep (s.out n)).car
+  cauchy hmn := dist_iff_memN.mpr fun b =>
+    (memN_projectStage s b hmn).trans (memN_projectStage s b (Nat.le_refl _)).symm
+
+/-- Keep the successful alternatives, yielding an empty head if there are none. -/
+@[no_expose] noncomputable def projectSome (s : Hyperspace (Option B)) : Head B :=
+  compl (projectChain s)
+
+@[simp] theorem memN_projectSome (s : Hyperspace (Option B)) (b : B) (n : Nat) :
+    memN b (projectSome s) n ↔ Hyperspace.mem (some b) s n :=
+  (dist_iff_memN.mp (conv_compl (c := projectChain s)) b).trans
+    (memN_projectStage s b (Nat.le_refl n))
+
+private abbrev someHom : B -n> Option B := ⟨Option.some, Option.some.ne⟩
+
+private noncomputable def liftHead : Head B -n> Hyperspace (Option B) :=
+  ⟨fun s => match s with
+    | some s => Hyperspace.map someHom s
+    | none => Hyperspace.singleton none,
+    ⟨by
+      intro n x y h
+      cases x <;> cases y
+      · exact .rfl
+      · cases h
+      · cases h
+      · exact (Hyperspace.map someHom).ne.ne h⟩⟩
+
+private theorem memN_liftHead (s : Head B) (b : B) (n : Nat) :
+    Hyperspace.mem (some b) (liftHead s) n ↔ memN b s n := by
+  cases s with
+  | none => simp [liftHead, mem_toAgree]
+  | some s =>
+    change Hyperspace.mem (some b) (Hyperspace.map someHom s) n ↔ Hyperspace.mem b s n
+    constructor
+    · intro h
+      obtain ⟨a, ha, hba⟩ := HyperspaceMembership.Hyperspace.mem_map h
+      simp [some_dist_some] at hba
+      exact (internalMem_ne2.ne hba .rfl (Nat.le_refl _)).mpr ha
+    · exact HyperspaceMembership.Hyperspace.map_mem (f := someHom)
+
+/-- Sequence the outer option, bind the hyperspace, then keep the successful alternatives. -/
 @[no_expose] noncomputable def bind (s : Head A) (f : A -n> Head B) : Head B :=
-  match s with
-  | none => none
-  | some s => compl (bindChain s f)
+  s.bind fun s => projectSome (Hyperspace.bind s (liftHead.comp f))
 
 @[simp] theorem memN_bind (s : Head A) (f : A -n> Head B) (b : B) (n : Nat) :
     memN b (bind s f) n ↔ ∃ a, memN a s n ∧ memN b (f a) n := by
   cases s with
   | none => simp [bind]
   | some s =>
-    have h : bind (some s) f ≡{n}≡ bindChain s f n := conv_compl
-    exact (dist_iff_memN.mp h b).trans (memN_approx f s b (Nat.le_refl n))
+    change memN b (projectSome (Hyperspace.bind s (liftHead.comp f))) n ↔ _
+    simp only [memN_projectSome, Hyperspace.mem_bind, Hom.comp_apply, memN_liftHead]
+    rfl
 
 theorem bind_dist {s t : Head A} {f g : A -n> Head B}
     (hs : s ≡{n}≡ t) (hf : ∀ a, f a ≡{n}≡ g a) : bind s f ≡{n}≡ bind t g :=
