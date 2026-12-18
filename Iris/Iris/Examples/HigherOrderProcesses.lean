@@ -6,7 +6,7 @@ public import Iris.Algebra.Hyperspace
 public import Iris.Instances.IProp
 public import Iris.BI.DerivedLaws
 public import Iris.BI.Plainly
-public import Iris.Examples.HyperspaceMembership
+public import Iris.Examples.Hyperspace
 
 import Iris.Examples.FirstOrderProcesses
 
@@ -15,8 +15,6 @@ import Iris.Examples.FirstOrderProcesses
 open Iris BI OFE COFE
 
 namespace Iris.Examples.HigherOrderProcesses
-
-open HyperspaceMembership (internalMem' internalMem'_ne2)
 
 variable (Value Label : Type _) [COFE Value] [COFE Label] [Inhabited Label]
 
@@ -239,34 +237,34 @@ private theorem trans_later_embed (x : X) (a : Label) (x' : Later X) :
   all_goals try exact no_trans
   isplit
   · iintro #H
-    icases HyperspaceMembership.mem_mapI $$ H with ⟨%⟨b, z⟩, #Hm, #Heq⟩
+    icases Hyperspace.mem_mapI $$ H with ⟨%⟨b, z⟩, #Hm, #Heq⟩
     isimp [Prod.mapO, lat_mor] at Heq
     icases prod_equivI $$ Heq with ⟨#Hab, #Hx⟩
     isimp at Hab Hx
     iexists z
     isplit
     · irewrite [Hab]
-      { exact (NonExpansive₂.ne_left internalMem' _).comp (prod_mk_ne_left z) }
+      { exact (NonExpansive₂.ne_left Hyperspace.internalMem' _).comp (prod_mk_ne_left z) }
       iexact Hm
     · iexact Hx
   · iintro ⟨%z, #Hm, #Heq⟩
     irewrite [Heq]
-    { exact (NonExpansive₂.ne_left internalMem' _).comp (prod_mk_ne_right a) }
+    { exact (NonExpansive₂.ne_left Hyperspace.internalMem' _).comp (prod_mk_ne_right a) }
     let f : Label × X -n> Label × Later X := Prod.mapO Hom.id lat_mor
     ieval (change _ ⊢@{PROP} f (a, z) ∈ Hyperspace.map f s)
-    iapply HyperspaceMembership.map_memI $$ Hm
+    iapply Hyperspace.map_memI $$ Hm
 
 instance : Plain (halt g x v : PROP) := by unfold halt; infer_instance
 instance : Plain (delay g x q : PROP) := by unfold delay; infer_instance
 instance : Plain (func g x f : PROP) := by unfold func; infer_instance
 instance : Plain (trans g x a q : PROP) := by
-  unfold trans internalMem'
+  unfold trans Hyperspace.internalMem'
   split <;> infer_instance
 instance : Plain (halt' g' x v : PROP) := by unfold halt'; infer_instance
 instance : Plain (delay' g' x q : PROP) := by unfold delay'; infer_instance
 instance : Plain (func' g' x f : PROP) := by unfold func'; infer_instance
 instance : Plain (trans' g' x a q : PROP) := by
-  unfold trans' internalMem'
+  unfold trans' Hyperspace.internalMem'
   split <;> infer_instance
 
 instance : Persistent (halt g x v : PROP) := plain_persistent
@@ -310,7 +308,7 @@ instance trans_ne3 : NonExpansive₃ (trans g : X → Label → Later X → PROP
     have hg := g.ne.ne h
     rcases hx : g x with v | d | f | s <;> rcases hy : g y with w | e | k | t <;>
       rw [hx, hy] at hg <;> first | exact .rfl | exact hg.elim | skip
-    exact internalMem'_ne2.ne (Prod.mk_ne.ne hab hqr)
+    exact Hyperspace.internalMem'_ne2.ne (Prod.mk_ne.ne hab hqr)
       (dist_ext_right (dist_ext_right (dist_ext_right hg)))
 
 instance trans'_ne3 : NonExpansive₃ (trans' g' : X → Label → X → PROP) where
@@ -319,7 +317,7 @@ instance trans'_ne3 : NonExpansive₃ (trans' g' : X → Label → X → PROP) w
     have hg := g'.ne.ne h
     rcases hx : g' x with v | d | f | s <;> rcases hy : g' y with w | e | k | t <;>
       rw [hx, hy] at hg <;> first | exact .rfl | exact hg.elim | skip
-    exact internalMem'_ne2.ne (Prod.mk_ne.ne hab hqr)
+    exact Hyperspace.internalMem'_ne2.ne (Prod.mk_ne.ne hab hqr)
       (dist_ext_right (dist_ext_right (dist_ext_right hg)))
 
 end InternalOpSem
@@ -892,7 +890,7 @@ private theorem proc_bisimilar_to_equal :
     · iapply (sum_equivI _ _).mpr
       iapply (sum_equivI _ _).mpr
       iapply (sum_equivI _ _).mpr
-      iapply HyperspaceMembership.dist_iff_mem2I.mpr
+      iapply Hyperspace.dist_iff_mem2I.mpr
       isimp [trans, Hp, Hq] at Hr
       isplit
       · icases Hr with ⟨Htrans, -⟩
@@ -978,8 +976,5 @@ theorem proc_bisimilar_self_affine_iff (p : Proc Value Label) :
     exact inferInstance
 
 end ApplicativeBisimulation
-
-section WeakestPre
-end WeakestPre
 
 end Iris.Examples.HigherOrderProcesses
