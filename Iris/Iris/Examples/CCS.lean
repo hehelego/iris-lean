@@ -257,6 +257,10 @@ theorem steps_coalg_mem_iff_step (p : Stmt N) (a : Act) (q : Stmt N) :
 noncomputable def step_coalg (σ : Decl N) : Stmt N -n> ProcF Act (Stmt N) (Stmt N) :=
   proc_later_embed (steps_coalg' σ)
 
+abbrev Equiv (σ : Decl N) (p q : Stmt N) := Bisimilar (step_coalg σ) (step_coalg σ) p q
+
+scoped notation:50 p:51 " ~<" σ ">~ " q:51 => Equiv σ p q
+
 /-- semantic domain for CCS. `D ≅ Option(Hyperspace (Act × Later D))` -/
 abbrev D := Proc Act
 abbrev SemDecl N := Var N → D
@@ -265,11 +269,10 @@ abbrev D1 := Proc1 Act
 
 /-- The final coalgebra semantics of the step coalgebra -/
 noncomputable def final_sem (σ : Decl N) : Stmt N -n> D := final_homo (step_coalg σ)
-
 omit hGD in
 /-- This is automatically fully abstract with respect to the bisimilarity on step co-algebras -/
 theorem final_sem_eq_iff (p q : Stmt N)
-  : Bisimilar (step_coalg σ) (step_coalg σ) p q ↔ final_sem σ p = final_sem σ q :=
+  : p ~<σ>~ q ↔ final_sem σ p = final_sem σ q :=
     final_fully_abstract (step_coalg σ) (step_coalg σ) p q
 
 noncomputable def nilD : D := fold none
@@ -397,6 +400,101 @@ noncomputable def parD : D × D -n> D := fixpoint parD.pre
 noncomputable def restrictD (c : Chan) : D -n> D := fixpoint (restrictD.pre c)
 
 noncomputable def relabelD (r : Relabel) : D -n> D := fixpoint (relabelD.pre r)
+
+/-! ## Algebraic laws of the semantic combinators -/
+
+theorem sumD_comm (p q : D) : sumD (p, q) = sumD (q, p) := by
+  apply congrArg fold
+  apply eq_dist_2
+  intro n
+  exact WithEmpty.dist_iff_memN.mpr fun _ => by simp only [WithEmpty.memN_union, or_comm]
+
+theorem sumD_assoc (p q r : D) : sumD (sumD (p, q), r) = sumD (p, sumD (q, r)) := by
+  simp only [sumD, unfold_fold]
+  apply congrArg fold
+  apply eq_dist_2
+  intro n
+  exact WithEmpty.dist_iff_memN.mpr fun _ => by simp only [WithEmpty.memN_union, or_assoc]
+
+theorem sumD_idem (p : D) : sumD (p, p) = p := by
+  refine Eq.trans ?_ (fold_unfold p)
+  apply congrArg fold
+  apply eq_dist_2
+  intro n
+  exact WithEmpty.dist_iff_memN.mpr fun _ => by simp only [WithEmpty.memN_union, or_self]
+
+theorem sumD_nil (p : D) : sumD (p, nilD) = p := by
+  refine Eq.trans ?_ (fold_unfold p)
+  simp only [sumD, nilD, unfold_fold]
+  apply congrArg fold
+  apply eq_dist_2
+  intro n
+  exact WithEmpty.dist_iff_memN.mpr fun _ => by simp
+
+private theorem parD_unfold (p q : D) : parD (p, q) = parD.pre parD (p, q) :=
+  congrArg (· (p, q)) (fixpoint_unfold parD.pre.toContractiveHom)
+
+private theorem syncs_swap_dist {f g : delayPar}
+    (h : ∀ x y, f (x, y) ≡{n}≡ g (y, x)) (s t : D1) :
+    syncs f s t ≡{n}≡ syncs g t s := by
+  have hstep (a b : SemStep) : syncOne f a b ≡{n}≡ syncOne g b a := by
+    change emit (b.1.pair a.1) (.tau, f (a.2, b.2)) ≡{n}≡
+      emit (a.1.pair b.1) (.tau, g (b.2, a.2))
+    have hpair : b.1.pair a.1 = a.1.pair b.1 := by
+      simp only [Act.pair, decide_eq_decide]
+      constructor <;> intro heq <;> rw [heq, Act.op_op]
+    rw [hpair]
+    exact (emit _).ne.ne (dist_prod_ext .rfl (h a.2 b.2))
+  apply WithEmpty.dist_iff_memN.mpr
+  intro e
+  simp only [syncs, WithEmpty.memN_bind]
+  constructor
+  · rintro ⟨a, ha, b, hb, he⟩
+    exact ⟨b, hb, a, ha, (WithEmpty.memN_congr .rfl (hstep a b)).mp he⟩
+  · rintro ⟨b, hb, a, ha, he⟩
+    exact ⟨a, ha, b, hb, (WithEmpty.memN_congr .rfl (hstep a b)).mpr he⟩
+
+theorem parD_comm (p q : D) : parD (p, q) = parD (q, p) := by
+  apply eq_dist_2
+  intro n
+  induction n using Nat.strongRecOn generalizing p q with
+  | ind n ih =>
+    have hswap (x y : Later D) :
+        laterMapPair parD (x, y) ≡{n}≡ laterMapPair parD (y, x) :=
+      fun m hm => ih m hm x.car y.car
+    have hleft : mapSucc (unfold p) (pairFix1 (laterMapPair parD) (.next q)) ≡{n}≡
+        mapSucc (unfold p) (pairFix2 (laterMapPair parD) (.next q)) :=
+      mapSucc_dist .rfl fun x => hswap x (.next q)
+    have hright : mapSucc (unfold q) (pairFix2 (laterMapPair parD) (.next p)) ≡{n}≡
+        mapSucc (unfold q) (pairFix1 (laterMapPair parD) (.next p)) :=
+      mapSucc_dist .rfl fun y => hswap (.next p) y
+    have hsync := syncs_swap_dist hswap (unfold p) (unfold q)
+    rw [parD_unfold p q, parD_unfold q p]
+    apply fold.ne.ne
+    apply WithEmpty.dist_iff_memN.mpr
+    intro e
+    simp only [WithEmpty.memN_union, WithEmpty.dist_iff_memN.mp hleft e,
+      WithEmpty.dist_iff_memN.mp hright e, WithEmpty.dist_iff_memN.mp hsync e, or_left_comm]
+
+theorem parD_nil (p : D) : parD (p, nilD) = p := by
+  apply eq_dist_2
+  intro n
+  induction n using Nat.strongRecOn generalizing p with
+  | ind n ih =>
+    let f := pairFix1 (laterMapPair parD) (.next nilD)
+    have hfix : f ≡{n}≡ Hom.id := fun x m hm => ih m hm x.car
+    have hmap : mapSucc (unfold p) f ≡{n}≡ unfold p := calc
+      mapSucc (unfold p) f ≡{n}≡ mapSucc (unfold p) Hom.id := mapSucc_dist .rfl hfix
+      _ = unfold p := WithEmpty.bind_singleHom _
+    rw [parD_unfold]
+    refine OFE.Dist.trans ?_ (OFE.Dist.of_eq (fold_unfold p))
+    apply fold.ne.ne
+    apply WithEmpty.dist_iff_memN.mpr
+    intro e
+    simp only [WithEmpty.memN_union]
+    rw [WithEmpty.dist_iff_memN.mp hmap e]
+    simp only [nilD, unfold_fold, mapSucc, syncs, WithEmpty.bind_none,
+      WithEmpty.memN_bind, WithEmpty.memN_none, and_false, exists_false, or_false]
 
 /-- interpret CCS provided that we know how to interpret the declarations -/
 noncomputable def interp (ρ : SemDecl N) : Stmt N → D
@@ -687,5 +785,59 @@ theorem denote_is_final (σ : Decl N) [hGD : GuardedDecl σ] :
   | par p q ihp ihq => simp only [interp, ← ihp, ← ihq, final_sem_par]
   | restrict c p ih => simp only [interp, ← ih, final_sem_restrict]
   | relabel r p ih => simp only [interp, ← ih, final_sem_relabel]
+
+/-! ## guarded CCS algebraic laws up to bisimilarity -/
+
+theorem denote_eq_iff (p q : Stmt N) :
+    p ~<σ>~ q ↔ denote σ p = denote σ q := by
+  simp only [denote_is_final σ, final_sem_eq_iff]
+
+theorem sum_comm (p q : Stmt N) :
+    (p ⊕ q) ~<σ>~ (q ⊕ p) :=
+  (denote_eq_iff _ _).mpr (sumD_comm (denote σ p) (denote σ q))
+
+theorem sum_assoc (p q r : Stmt N) :
+    ((p ⊕ q) ⊕ r) ~<σ>~ (p ⊕ (q ⊕ r)) :=
+  (denote_eq_iff _ _).mpr (sumD_assoc (denote σ p) (denote σ q) (denote σ r))
+
+theorem sum_idem (p : Stmt N) :
+    (p ⊕ p) ~<σ>~ p :=
+  (denote_eq_iff _ _).mpr (sumD_idem (denote σ p))
+
+theorem sum_nil (p : Stmt N) :
+    (p ⊕ nil) ~<σ>~ p :=
+  (denote_eq_iff _ _).mpr (sumD_nil (denote σ p))
+
+theorem par_comm (p q : Stmt N) :
+    p ∥ q ~<σ>~ q ∥ p :=
+  (denote_eq_iff _ _).mpr (parD_comm (denote σ p) (denote σ q))
+
+theorem par_nil (p : Stmt N) :
+    p ∥ nil ~<σ>~ p :=
+  (denote_eq_iff _ _).mpr (parD_nil (denote σ p))
+
+/-! ## Congruence of guarded CCS operators -/
+
+theorem sum_congr {p p' q q' : Stmt N}
+    (hp : p ~<σ>~ p') (hq : q ~<σ>~ q') : (p ⊕ q) ~<σ>~ (p' ⊕ q') :=
+  (denote_eq_iff _ _).mpr <|
+    congrArg sumD (Prod.ext ((denote_eq_iff _ _).mp hp) ((denote_eq_iff _ _).mp hq))
+
+theorem par_congr {p p' q q' : Stmt N}
+    (hp : p ~<σ>~ p') (hq : q ~<σ>~ q') : p ∥ q ~<σ>~ p' ∥ q' :=
+  (denote_eq_iff _ _).mpr <|
+    congrArg parD (Prod.ext ((denote_eq_iff _ _).mp hp) ((denote_eq_iff _ _).mp hq))
+
+theorem act_congr (a : Act) {p q : Stmt N}
+    (h : p ~<σ>~ q) : a ·· p ~<σ>~ a ·· q :=
+  (denote_eq_iff _ _).mpr (congrArg (actD a) ((denote_eq_iff _ _).mp h))
+
+theorem restrict_congr (c : Chan) {p q : Stmt N}
+    (h : p ~<σ>~ q) : p \ c ~<σ>~ q \ c :=
+  (denote_eq_iff _ _).mpr (congrArg (restrictD c) ((denote_eq_iff _ _).mp h))
+
+theorem relabel_congr (r : Relabel) {p q : Stmt N}
+    (h : p ~<σ>~ q) : p [r] ~<σ>~ q [r] :=
+  (denote_eq_iff _ _).mpr (congrArg (relabelD r) ((denote_eq_iff _ _).mp h))
 
 end Iris.Examples.GCSS
